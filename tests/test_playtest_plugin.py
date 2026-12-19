@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Automated verification suite for Godot Playtest Studio.
+
+Verifies:
+  1. mac_mic.swift compilation, device enumeration JSON, and clean meter startup/stop (macOS).
+  2. run_session.py --preflight JSON contract and tool/disk/mic reporting.
+  3. End-to-end synthetic pipeline: encode() with tailHoldFrames + silent-mic flagging,
+     pick_moments.py (including generic_events.jsonl fallback), and cut_clips.py report output.
+  4. Optional headless Godot 4 script syntax check across every .gd file in addons/godot_playtest/
+     when Godot is available in PATH or /Applications/Godot.app.
+"""
+import json
+import os
+import platform
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = ROOT / "addons" / "godot_playtest"
+TOOLS = ADDON / "tools"
+IS_MAC = platform.system() == "Darwin"
+
+sys.path.insert(0, str(TOOLS))
+import run_session  # noqa: E402
+
+failures = []
+total = 0
+
+
+def check(cond, label):
+    global total
+    total += 1
+    if not cond:
+        failures.append(label)
+        print("FAIL:", label)
+    else:
+        print("PASS:", label)
+
+
+def find_godot():
+    for cand in (
+        os.environ.get("GODOT_BIN", ""),
+        shutil.which("godot") or "",
+        "/Applications/Godot.app/Contents/MacOS/Godot",
+    ):
+        if cand and Path(cand).is_file():
+            return cand
+    return None
+
+
+def test_mac_mic():
+    if not IS_MAC:
+        print("SKIP: mac_mic tests (not macOS)")
+        return
+    mac_bin = run_session.ensure_mac_mic_bin()
+    check(bool(mac_bin) and Path(mac_bin).is_file(), "mac_mic compiles and caches cleanly")
+    if not mac_bin:
+        return
+
+    r = subprocess.run([mac_bin, "devices"], capture_output=True, text=True)
+    check(r.returncode == 0, "mac_mic devices exits 0")
+    data = json.loads(r.stdout) if r.stdout.strip() else {}
+    check("authorization" in data and "clamshellClosed" in data and isinstance(data.get("devices"), list), "mac_mic devices JSON schema valid (incl. clamshellClosed)")
+
+    rd = subprocess.run([mac_bin, "self-test-downmix"], capture_output=True, text=True)
+    dm = json.loads(rd.stdout) if rd.stdout.strip() else {}
+    check(rd.returncode == 0 and len(dm) == 4 and all(v > -10.0 for v in dm.values()),
+          f"mac_mic 1/2/4/8-ch DiscreteInOrder downmix preserves full gain ({dm})")
+
+    with tempfile.TemporaryDirectory(prefix="playtest-mictest-") as tmp:
+        wav_p = Path(tmp) / "test.wav"
+        json_p = Path(tmp) / "test.json"
+        rt = subprocess.run([
+            sys.executable, str(TOOLS / "run_session.py"),
+            "--mic-test", "--mac-mic-bin", mac_bin,
+            "--out-wav", str(wav_p), "--out-json", str(json_p), "--seconds", "0.6",
+        ], capture_output=True, text=True)
+        tr = json.loads(json_p.read_text(encoding="utf-8")) if json_p.is_file() else {}
+        if data.get("authorization") == "authorized" and data.get("devices"):
+            check(rt.returncode == 0 and tr.get("ok") is True and wav_p.is_file(), "mac_mic test writes valid 16kHz mono WAV")
+            if wav_p.is_file():
+                with wave.open(str(wav_p), "rb") as w:
+                    check(w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000 and w.getnframes() > 4000,
+                          f"mac_mic test WAV format exact ({w.getnchannels()}ch {w.getframerate()}Hz {w.getnframes()} frames)")
+
+    with tempfile.TemporaryDirectory(prefix="playtest-meter-") as tmp:
+        status_p = Path(tmp) / "meter.json"
+        stop_p = Path(tmp) / "meter.stop"
+        proc = subprocess.Popen([
+            mac_bin, "meter",
+            "--status", str(status_p),
+            "--stop", str(stop_p),
+            "--owner", str(os.getpid()),
+        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 5.0
+        snap = {}
+        while time.monotonic() < deadline:
+            if status_p.is_file():
+                try:
+                    snap = json.loads(status_p.read_text(encoding="utf-8"))
+                    if snap.get("state") in ("live", "denied", "not-determined", "no-device"):
+                        break
+                except json.JSONDecodeError:
+                    pass
+            time.sleep(0.05)
+        stop_p.touch()
+        try:
+            proc.wait(timeout=4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        check(bool(snap) and "rmsDb" in snap and "peakDb" in snap and "lastBufferMs" in snap, f"mac_mic meter emits live snapshot ({snap.get('state')})")
+        check(proc.poll() is not None, "mac_mic meter stops promptly when stop file appears")
+
+    # Verify mac_mic record writes voice-start compensated for first tap buffer age + mic-live.json
+    if data.get("authorization") == "authorized" and data.get("devices"):
+        with tempfile.TemporaryDirectory(prefix="playtest-rec-") as tmp:
+            sess = Path(tmp)
+            (sess / "pending").touch()
+            proc = subprocess.Popen([
+                mac_bin, "record", "--dir", str(sess), "--owner", str(os.getpid()),
+            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            ready = sess / "voice-start"
+            live = sess / "mic-live.json"
+            seen_at_ms = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if ready.is_file() and seen_at_ms is None:
+                    seen_at_ms = time.time_ns() // 1_000_000
+                if ready.is_file() and live.is_file():
+                    break
+                time.sleep(0.02)
+            time.sleep(0.5)
+            (sess / "pending").unlink(missing_ok=True)
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            check(ready.is_file() and (sess / "voice.wav").is_file(), "mac_mic record produces voice-start and voice.wav")
+            if ready.is_file() and seen_at_ms is not None:
+                vs = int(ready.read_text(encoding="utf-8").strip())
+                age_ms = seen_at_ms - vs
+                check(20 <= age_ms <= 1000, f"voice-start is backdated to first sample (age={age_ms} ms)")
+            if live.is_file():
+                lsnap = json.loads(live.read_text(encoding="utf-8"))
+                check(int(lsnap.get("lastBufferMs", 0)) > 0, "mic-live.json reports live lastBufferMs")
+
+
+def test_preflight():
+    with tempfile.TemporaryDirectory(prefix="playtest-preflight-") as tmp:
+        out_json = Path(tmp) / "preflight.json"
+        r = subprocess.run([
+            sys.executable, str(TOOLS / "run_session.py"),
+            "--preflight",
+            "--project-root", tmp,
+            "--output-dir", str(Path(tmp) / "playtests"),
+            "--out-json", str(out_json),
+        ], capture_output=True, text=True)
+        check(r.returncode == 0, "run_session.py --preflight exits 0")
+        check(out_json.is_file(), "run_session.py --preflight writes --out-json file")
+        data = json.loads(out_json.read_text(encoding="utf-8")) if out_json.is_file() else {}
+        for key in ("platform", "ffmpeg", "ffprobe", "diskFreeGb", "mic"):
+            check(key in data, f"preflight JSON includes {key}")
+        check(data.get("diskFreeGb", -1) > 0, f"preflight reports positive disk space ({data.get('diskFreeGb')} GB)")
+
+
+def test_synthetic_pipeline():
+    ffmpeg = shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").exists() else None)
+    if not ffmpeg:
+        print("SKIP: synthetic pipeline tests (ffmpeg not installed)")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="playtest-synth-") as tmp:
+        sess = Path(tmp) / "20261219-150000-1-1"
+        sess.mkdir()
+        start_unix = 1_766_180_000_000
+
+        # 1. Generate 2 seconds of MJPEG frames (60 frames at 30 fps) and 4s of stereo float32 audio
+        # so we also test tailHoldFrames (elapsedMs = 3500 -> 105 frames, 45 held frames!).
+        subprocess.run([
+            ffmpeg, "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=2",
+            "-c:v", "mjpeg", "-q:v", "5", str(sess / "frames.mjpg"),
+        ], check=True)
+        subprocess.run([
+            ffmpeg, "-y", "-v", "error",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=4:sample_rate=48000",
+            "-ac", "2", "-f", "f32le", str(sess / "mix.f32"),
+        ], check=True)
+
+        # Create a 4s silent 16kHz mono voice.wav to verify silent-mic detection & flagging
+        with wave.open(str(sess / "voice.wav"), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(struct.pack("<h", 0) * (16000 * 4))
+
+        meta = {
+            "sessionId": sess.name,
+            "mode": "full",
+            "gameExit": 0,
+            "reason": "F9",
+            "fps": 30,
+            "frames": 60,
+            "elapsedMs": 3500,
+            "sampleRate": 48000,
+            "audioDropped": 0,
+            "videoStartUnixMs": start_unix,
+            "micStartUnixMs": start_unix - 200,
+            "micEndedEarly": False,
+            "micBackend": "mac_mic",
+            "micDeviceUid": "BuiltInMicrophoneDevice",
+            "micDeviceName": "Test Silent Mic",
+            "projectName": "Sample Game",
+        }
+        with (sess / "review.log").open("w", encoding="utf-8") as log:
+            run_session.encode(sess, meta, log)
+
+        check((sess / "screen.mp4").is_file(), "encode() produces verified screen.mp4")
+        check((sess / "game.flac").is_file() and (sess / "mic.wav").is_file(), "encode() preserves separate game.flac and mic.wav")
+        check(meta["tailHoldFrames"] == 45, f"encode() holds missing tail frames ({meta['tailHoldFrames']})")
+        check(meta["micDb"] < -80.0, f"encode() detects silent mic ({meta['micDb']} dB)")
+        meta["actions"] = 2
+        issues = run_session.recording_issues(meta)
+        check("check microphone" in issues, f"recording_issues flags silent mic ({issues})")
+        check(any("last video frame held" in i for i in issues), f"recording_issues flags held tail ({issues})")
+        (sess / "recording.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        # 2. Write generic_events.jsonl (no custom events.jsonl!) and verify pick_moments + cut_clips
+        events = [
+            {"type": "header", "schema": 1, "sessionId": sess.name, "startUnixMs": start_unix, "startIso": "2026-12-19T15:00:00", "game": "Sample Game", "engine": "4.6.0", "build": "editor", "generic": True},
+            {"t": 200, "type": "room-enter", "room": "Level1"},
+            {"t": 900, "type": "input", "action": "jump", "down": True, "device": "key"},
+            {"t": 1500, "type": "marker", "n": 1, "source": "key", "room": "Level1", "mode": "playing"},
+            {"t": 2400, "type": "frame-spike", "gapMs": 82.5, "workMs": 35.0, "physicsSteps": 2, "physicsMs": 14.0, "processMs": 21.0, "readbackMs": 1.5, "videoWriteMs": 0.8, "captureProcessMs": 0.2, "room": "Level1", "mode": "playing"},
+            {"t": 3400, "type": "session-end", "reason": "F9"},
+        ]
+        (sess / "generic_events.jsonl").write_text("\n".join(json.dumps(r) for r in events) + "\n", encoding="utf-8")
+
+        r1 = subprocess.run([sys.executable, str(TOOLS / "pick_moments.py"), str(sess)], capture_output=True, text=True)
+        check(r1.returncode == 0, "pick_moments.py works with generic_events.jsonl")
+        picked = json.loads((sess / "moments.json").read_text(encoding="utf-8"))
+        check(len(picked["moments"]) == 1 and "marker" in picked["moments"][0]["kinds"], "pick_moments selects marker + frame-spike window")
+
+        r2 = subprocess.run([sys.executable, str(TOOLS / "cut_clips.py"), str(sess)], capture_output=True, text=True)
+        check(r2.returncode == 0, "cut_clips.py generates clips, frames, and report.md")
+        report = (sess / "report.md").read_text(encoding="utf-8")
+        check("Sample Game Playtest" in report, "report.md uses project name dynamically")
+        check("WARNING: SILENT OR MUTED" in report, "report.md highlights silent mic warning")
+        check("—" not in report, "report.md uses plain dashes without em dashes")
+        clips = json.loads((sess / "clips.json").read_text(encoding="utf-8"))
+        check(len(clips["moments"]) == 1 and clips["moments"][0]["clip"] and len(clips["moments"][0]["frames"]) == 3, "cut_clips produces mp4 clip and 3 stills")
+
+
+def test_godot_script_compile():
+    godot = find_godot()
+    if not godot:
+        print("SKIP: Godot compile test (Godot binary not found)")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="playtest-godot-") as tmp:
+        proj = Path(tmp)
+        (proj / "project.godot").write_text(
+            'config_version=5\n\n[application]\nconfig/name="PluginTest"\n\n[editor_plugins]\nenabled=PackedStringArray("res://addons/godot_playtest/plugin.cfg")\n',
+            encoding="utf-8",
+        )
+        shutil.copytree(ADDON, proj / "addons" / "godot_playtest")
+        # Compile-check every GDScript in addons/godot_playtest via --check-only or script loader
+        checker = proj / "_check_scripts.gd"
+        gd_files = sorted(p.relative_to(proj).as_posix() for p in (proj / "addons" / "godot_playtest").rglob("*.gd"))
+        lines = ["extends SceneTree", "func _init() -> void:", "\tvar ok := true"]
+        for rel in gd_files:
+            lines.append(f'\tvar s_{abs(hash(rel))} = load("res://{rel}")')
+            lines.append(f'\tif s_{abs(hash(rel))} == null: push_error("Failed to load res://{rel}"); ok = false')
+        lines.append("\tquit(0 if ok else 1)")
+        checker.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        env = dict(os.environ, HOME=tmp)
+        r = subprocess.run([godot, "--headless", "--path", str(proj), "--script", str(checker)], capture_output=True, text=True, env=env, timeout=60)
+        combined = (r.stdout + "\n" + r.stderr).strip()
+        has_script_err = "SCRIPT ERROR:" in combined or "Parse Error:" in combined
+        check(r.returncode == 0 and not has_script_err, f"All {len(gd_files)} GDScript files compile cleanly in Godot")
+        if r.returncode != 0 or has_script_err:
+            print(combined[-1500:])
+
+        # Verify capture_host.tscn exits promptly on stop file even in headless mode (no frame_post_draw)
+        (proj / "main.tscn").write_text('[gd_scene format=3]\n[node name="DummyGame" type="Node"]\n', encoding="utf-8")
+        sess = proj / "playtests" / "20261219-160000-1-1"
+        sess.mkdir(parents=True)
+        (sess / "pending").touch()
+        (sess / "stop").touch()
+        r2 = subprocess.run([
+            godot, "--headless", "--path", str(proj),
+            "--scene", "res://addons/godot_playtest/runtime/capture_host.tscn",
+            "--", "--record-playtest",
+            "--playtest-session=20261219-160000-1-1",
+            f"--playtest-out={sess}",
+            "--playtest-scene=res://main.tscn",
+            "--playtest-limit=10", "--playtest-mic=off",
+        ], capture_output=True, text=True, env=env, timeout=15)
+        check(r2.returncode == 0 and (sess / "generic_events.jsonl").is_file(), "capture_host.tscn honors stop file before first draw")
+
+
+def main():
+    test_mac_mic()
+    test_preflight()
+    test_synthetic_pipeline()
+    test_godot_script_compile()
+    print(f"\nResult: {total - len(failures)}/{total} checks passed.")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
