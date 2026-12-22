@@ -107,6 +107,7 @@ jobs:
           unzip -q godot/*.zip -d godot
           echo "GODOT_BIN=$(ls $PWD/godot/*.x86_64)" >> $GITHUB_ENV
           echo 'config_version=5' > project.godot
+          echo 'Acquire { Retries "5"; http::Timeout "15"; https::Timeout "15"; };' | sudo tee /etc/apt/apt.conf.d/99quick >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb libgl1-mesa-dri pulseaudio espeak-ng >/dev/null
       - name: Run the setup steps
