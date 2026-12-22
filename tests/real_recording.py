@@ -83,7 +83,14 @@ def main():
     if mic:
         check(status.get("micDb") is not None and status["micDb"] > -40 and (status.get("micShortByMs") or 0) <= 150, f"and the microphone all the way through, {status.get('micDb')} dB")
     if mic:
-        check((out / "transcript.json").is_file() and "jump" in said(out / "transcript.json"), "and a transcript of the microphone")
+        words = said(out / "transcript.json") if (out / "transcript.json").is_file() else "nothing"
+        check("jump" in words, f"and a transcript of the microphone: {words}")
+    keep = Path("recording")
+    keep.mkdir(exist_ok=True)
+    for name in ("mic.wav", "screen.mp4", "recording.json", "review.log", "report.md"):
+        if (out / name).is_file():
+            shutil.copy(out / name, keep)
+    shutil.copy(speech, keep / "said.wav")
     if r.returncode or not (out / "screen.mp4").is_file():
         for log in ("review.log", "game.log"):
             print(f"--- {log}\n", (out / log).read_text(encoding="utf-8", errors="replace")[-2500:] if (out / log).exists() else "missing")

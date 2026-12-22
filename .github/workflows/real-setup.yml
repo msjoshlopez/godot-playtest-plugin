@@ -53,6 +53,9 @@ jobs:
         run: |
           & (Get-Content python-path.txt) -X utf8 tests/real_recording.py $env:GODOT_BIN said.wav python -c "import sys, winsound; winsound.PlaySound(sys.argv[1], winsound.SND_FILENAME)"
           exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: recording-windows, path: recording }
       - name: The test suite
         if: always()
         run: |
@@ -129,6 +132,9 @@ jobs:
       - name: Record a tiny game while talking
         if: always()
         run: xvfb-run -a -s "-screen 0 1280x720x24" $(cat python-path.txt) tests/real_recording.py $GODOT_BIN said.wav paplay --device=voice
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: recording-linux, path: recording }
       - name: The test suite
         if: always()
         run: $(cat python-path.txt) tests/test_playtest_plugin.py
