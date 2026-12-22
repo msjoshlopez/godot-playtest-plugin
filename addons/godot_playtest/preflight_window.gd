@@ -74,6 +74,7 @@ var _python: String = ""
 # Setup steps
 var _os: String = OS.get_name()
 var _have: Dictionary = {}
+var _has_events: bool = false
 var _install_pid: int = -1
 var _install_id: String = ""
 var _install_queue: Array[String] = []
@@ -387,7 +388,7 @@ func _build_checks() -> Control:
 	row.add_theme_constant_override("h_separation", _style.px(4))
 	for spec: Array in [
 		["controller", "Controller"], ["game_audio", "Game sound"], ["encoding", "Video"],
-		["disk", "Disk"], ["whisper", "Transcript"],
+		["disk", "Disk"], ["whisper", "Transcript"], ["events", "Game events"],
 	]:
 		var b := _style.button("", "Quiet")
 		b.tall = _style.px(28)
@@ -428,7 +429,7 @@ func _set_check(key: String, kind: String, text: String, detail: String) -> void
 
 
 func _show_check(key: String) -> void:
-	if _stage == Stage.SETUP and _mic != "scanning" and ((key == "whisper" and not _has("speech")) or (key == "encoding" and not _has("ffmpeg"))):
+	if _stage == Stage.SETUP and _mic != "scanning" and (key == "events" or (key == "whisper" and not _has("speech")) or (key == "encoding" and not _has("ffmpeg"))):
 		_set_stage(Stage.GUIDE)
 		return
 	var c: Dictionary = _checks[key]
@@ -601,13 +602,14 @@ func _render_guide() -> void:
 	if not missing.is_empty():
 		_say("idle", "Let's get you set up", "Playtest Studio needs a couple of free tools. You only do this once.")
 	else:
-		_say("done", "You're ready to record", "Everything recording needs is here." if _has("speech") else "Speech to text is optional. You can add it now or later.")
+		_say("done", "You're ready to record", "Everything is here." if _has("speech") and _has_events else "The rest is optional. You can add it now or later.")
 	for child: Node in _guide.get_children():
 		_guide.remove_child(child)
 		child.queue_free()
 	_progress = null
 	for piece: Array in SetupGuide.pieces(_os):
 		_guide.add_child(_guide_row(piece, checking))
+	_guide.add_child(_events_row())
 	var can_run := missing.filter(func(id: String) -> bool: return not str(_plan(id).program).is_empty())
 	var busy := checking or _install_pid > 0
 	if missing.is_empty():
@@ -670,6 +672,26 @@ func _guide_row(piece: Array, checking: bool) -> Control:
 		var details := _style.button("Show details", "SmallButton")
 		details.pressed.connect(func() -> void: OS.shell_open(log_file))
 		side.add_child(details)
+	return row
+
+
+## Nothing to install. The game needs a line of code for each moment, and an AI can add those.
+func _events_row() -> Control:
+	var row := _style.row(12)
+	var mark := StatusMark.new(_style, 18)
+	mark.kind = "done" if _has_events else "idle"
+	mark.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(mark)
+	var words := _style.column(3)
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(words)
+	words.add_child(_style.label("Game events (optional)", "Title"))
+	words.add_child(_style.label("Your game already adds its own. Your AI can add more." if _has_events else "Shows deaths, finished levels and other moments in the report. Your AI can add them for you.", "Muted", true))
+	var get_prompt := func() -> String:
+		return SetupGuide.events_prompt(str(_cfg.get("project_name", "")), ProjectSettings.globalize_path("res://"))
+	var ask := _style.ask_ai_button(get_prompt, "Paste it into any AI. It explains how to add events and asks it to show you a list first.")
+	ask.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(ask)
 	return row
 
 
@@ -888,6 +910,12 @@ func _apply_preflight_result(data: Dictionary) -> void:
 		_set_check("whisper", "done", "Transcript", "What you say is written into the report. It all happens on this computer.")
 	else:
 		_set_check("whisper", "idle", "Set up transcripts", "Optional. Writes what you say into the report.")
+
+	_has_events = SessionStore.has_own_events(_out_root())
+	if _has_events:
+		_set_check("events", "done", "Game events", "Your game's own events show up in the report.")
+	else:
+		_set_check("events", "idle", "Add game events", "Optional. Shows deaths, finished levels and other moments in the report.")
 
 	var free_gb := float(data.get("diskFreeGb", -1.0))
 	if _python.is_empty():

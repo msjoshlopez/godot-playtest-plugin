@@ -205,12 +205,12 @@ func button(text: String, kind: String, icon_id: String = "", tip: String = "") 
 	return b
 
 
-## Copies a message about one playtest, for whatever AI someone uses.
-func ask_ai_button(get_prompt: Callable) -> StudioButton:
-	var b := button("Copy prompt for AI", "SmallButton", "ask", "Paste it into any AI. It says where this playtest is, how to read it and what to look for.")
+## Copies a message for whatever AI someone uses.
+func ask_ai_button(get_prompt: Callable, tip: String = "Paste it into any AI. It says where this playtest is, how to read it and what to look for.") -> StudioButton:
+	var b := button("Copy prompt for AI", "SmallButton", "ask", tip)
 	b.pressed.connect(func() -> void:
 		DisplayServer.clipboard_set(get_prompt.call())
-		b.words = "Copied. Paste it into your AI"
+		b.words = "Copied. Now paste it"
 		await b.get_tree().create_timer(3.0).timeout
 		if is_instance_valid(b):
 			b.words = "Copy prompt for AI")

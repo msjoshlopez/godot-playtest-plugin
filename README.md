@@ -62,11 +62,22 @@ whisper_model="res://models/ggml-large-v3-turbo.bin"
 pre_check_script="res://tools/before_playtest.py"
 ```
 
-## Optional Game Event Hook
+## Add your game's own events
 
-Any game works without this. The built-in log already has scene changes, button presses, marks and slow frames.
+The report always has scene changes, button presses, marks and slow frames. To show deaths, finished levels or anything else, add one line where it happens:
 
-To add your own events, such as deaths, level-ups or puzzle attempts, write them one per line to `user://playtests/<session-id>/events.jsonl` when the game is started with `--record-playtest --playtest-session=<id>`. The first line is a header with the start time in milliseconds:
+```gdscript
+get_tree().call_group("playtest", "log_event", "death", {"by": "slime"})
+```
+
+The first word is any name you like, and the details are optional. The time and scene are added for you. It does nothing outside a recording, so you can leave it in your finished game. `death` also gets its own video clip.
+
+**Want an AI to do it?** Click **Add game events** at the bottom of the Playtest window, then **Copy prompt for AI**. It explains how, and asks your AI to show you a list before it changes anything.
+
+<details>
+<summary>Writing your own log file instead</summary>
+
+Write one event per line to `user://playtests/<session-id>/events.jsonl` when the game is started with `--record-playtest --playtest-session=<id>`. The first line is a header with the start time in milliseconds, and `t` is milliseconds since then. This replaces the built-in log.
 
 ```json
 {"type": "header", "startUnixMs": 1766180000000, "game": "My Game"}
@@ -74,7 +85,9 @@ To add your own events, such as deaths, level-ups or puzzle attempts, write them
 {"t": 9100, "type": "death", "scene": "Mine", "cause": {"kind": "enemy", "by": "slime"}}
 ```
 
-`t` is milliseconds since the start. Use any `type` names you like, and they show up in the report. `death` and `stall` also get their own clips. Your file replaces the built-in log. While recording, your main scene also has a `Capture` child with `frame_costs() -> Dictionary`, if you want to log what recording costs.
+While recording, your main scene also has a `Capture` child with `frame_costs() -> Dictionary`, if you want to log what recording costs.
+
+</details>
 
 ## Troubleshooting Silent Mics on macOS
 

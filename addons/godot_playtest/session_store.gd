@@ -2,7 +2,10 @@
 extends RefCounted
 ## Reads recorded playtest folders into plain facts and plain words. No UI, no writing.
 
+const BUILT_IN_EVENTS := ["header", "scene-enter", "room-enter", "input", "marker", "frame-spike", "session-end"]
 const MONTHS := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+static var _own_events: Dictionary = {}
 
 
 static func list(root: String, limit: int = 40) -> Array[Dictionary]:
@@ -190,3 +193,25 @@ Please tell me:
 Go by what the recording shows, and say when you're guessing. Don't change any files yet.
 If you can't open files on my computer, tell me which ones to attach.
 """ % [project_name, folder, "\n".join(files), project_folder, " and quote what I said" if heard else ""]
+
+
+## Whether the game adds moments of its own to its recordings, going by the newest few.
+static func has_own_events(root: String) -> bool:
+	for session: Dictionary in list(root, 3):
+		if not _own_events.has(session.folder):  # A finished log never changes, so once is enough.
+			_own_events[session.folder] = _find_own_event(str(session.folder).path_join("events.jsonl"))
+		if _own_events[session.folder]:
+			return true
+	return false
+
+
+static func _find_own_event(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	var kind := RegEx.create_from_string('"type"\\s*:\\s*"([^"]+)"')
+	for i: int in 4000:
+		if file == null or file.eof_reached():
+			return false
+		var found := kind.search(file.get_line())
+		if found != null and not found.get_string(1) in BUILT_IN_EVENTS:
+			return true
+	return false

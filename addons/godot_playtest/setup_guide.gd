@@ -113,3 +113,35 @@ static func has_ffmpeg() -> bool:
 		if (path == "ffmpeg" or FileAccess.file_exists(path)) and OS.execute(path, ["-version"], []) == 0:
 			return true
 	return false
+
+
+## A message for whatever AI someone uses, so it can add the game's own moments to the report.
+static func events_prompt(project_name: String, project_folder: String) -> String:
+	return """Please help me log what happens in my Godot game, "%s", so my playtest reports are more useful.
+
+I record playtests with the Playtest Studio plugin (addons/godot_playtest). Its report already has scene changes, button presses and slow frames. I want it to also show what happened in the game, like deaths and finished levels.
+
+The project folder:
+%s
+
+Logging something takes one line, from any node in the game:
+
+GDScript:
+get_tree().call_group("playtest", "log_event", "death", {"by": "slime"})
+
+C#:
+GetTree().CallGroup("playtest", "log_event", "death", new Godot.Collections.Dictionary { { "by", "slime" } });
+
+How it works:
+- It only does something while a playtest is being recorded. The rest of the time, and in the finished game, it does nothing, so it can stay in.
+- The first word is the event's name. Any short name works, like "level-up" or "door-opened". The details after it are optional. The time and the scene are added for you.
+- "death" also gets its own video clip in the report.
+- Log moments, not every frame. Anything that happens more than 25 times in a recording is only counted.
+- If the game already writes its own playtest log, add to that one instead.
+
+Please do this in order:
+1. Look through the project and find the moments worth logging. For example: dying and what caused it, starting and finishing a level or quest, getting or unlocking something, trying and solving a puzzle, buying, saving, and quitting to the menu.
+2. Show me the list, with the file each one would go in. Wait for my OK before you change anything.
+3. Add them where each thing already happens, one line each. Don't change how the game plays.
+4. Then tell me to open Playtest, do a short check and make a few of them happen. They should be on the report's timeline.
+""" % [project_name, project_folder]

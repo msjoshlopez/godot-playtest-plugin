@@ -90,6 +90,7 @@ func frame_costs() -> Dictionary:
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_to_group("playtest")
 	_ready_ticks_ms = Time.get_ticks_msec()
 	_project_name = str(ProjectSettings.get_setting("application/config/name", "Godot Game"))
 	_target_scene = str(ProjectSettings.get_setting("application/run/main_scene", ""))
@@ -219,6 +220,16 @@ func _open_generic_event_log() -> void:
 		"generic": true,
 	}))
 	_event_file.flush()
+
+
+## Games add their own moments to the report with one line, from any node:
+##   get_tree().call_group("playtest", "log_event", "death", {"by": "slime"})
+## Outside a recording nobody is in that group, so the line does nothing.
+func log_event(kind: String, details: Dictionary = {}) -> void:
+	var row := details.duplicate()
+	if not row.has("scene"):
+		row["scene"] = _last_scene_name
+	_log_generic(kind, row)
 
 
 func _log_generic(kind: String, payload: Dictionary = {}) -> void:

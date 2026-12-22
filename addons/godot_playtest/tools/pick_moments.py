@@ -39,6 +39,14 @@ def in_place(row):
     return f" in {where(row)}" if where(row) else ""
 
 
+def cause_of(row):
+    """What ended a life, however the game says it: {"by": "slime"}, {"cause": "lava"} or {"cause": {"kind": ..., "by": ...}}."""
+    cause = row.get("cause", row.get("by", ""))
+    if isinstance(cause, dict):
+        return " ".join(str(x) for x in (cause.get("kind"), cause.get("by") or cause.get("note")) if x)
+    return str(cause)
+
+
 def read_events(path):
     header, rows, bad = None, [], 0
     with open(path, encoding="utf-8") as handle:
@@ -91,9 +99,7 @@ def anchors(rows, talk, offset):
         kind = r["type"]
         if kind == "death":
             at = v(r["t"])
-            cause = r.get("cause", {})
-            by = cause.get("by") or cause.get("note") or ""
-            out.append(("death", at, at - PAD["death"][0], at + PAD["death"][1], f"died{in_place(r)}: {cause.get('kind', '')} {by}".strip(" :")))
+            out.append(("death", at, at - PAD["death"][0], at + PAD["death"][1], f"died{in_place(r)}: {cause_of(r)}".strip(" :")))
         elif kind == "marker":
             at = v(r["t"])
             out.append(("marker", at, at - PAD["marker"][0], at + PAD["marker"][1], f"marker {r.get('n', '')}{in_place(r)} ({r.get('source', '')})"))

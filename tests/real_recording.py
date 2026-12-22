@@ -32,8 +32,14 @@ func _ready() -> void:
 	player.stream = beep
 	add_child(player)
 	player.play()
+var bounces := 0
 func _process(d: float) -> void:
 	t += d
+	if int(t) > bounces and bounces < 4:
+		bounces += 1
+		get_tree().call_group("playtest", "log_event", "bounce", {"count": bounces})
+		if bounces == 3:
+			get_tree().call_group("playtest", "log_event", "death", {"by": "slime"})
 	queue_redraw()
 func _draw() -> void:
 	draw_rect(Rect2(0, 0, 1280, 720), Color("d9a066"))
@@ -80,6 +86,8 @@ def main():
     check((out / "screen.mp4").is_file() and status.get("seconds", 0) > 9, f"it made a video, {status.get('seconds')} s")
     check(status.get("gameDb", -99) > -40, f"with the game's sound, {status.get('gameDb')} dB")
     check((out / "report.md").is_file(), "and a report")
+    report = (out / "report.md").read_text(encoding="utf-8") if (out / "report.md").is_file() else ""
+    check("bounce: count=2, scene=Main" in report and "DEATH in Main: slime" in report, "with the game's own events in it")
     if mic:
         check(status.get("micDb") is not None and status["micDb"] > -40 and (status.get("micShortByMs") or 0) <= 150, f"and the microphone all the way through, {status.get('micDb')} dB")
     if mic:

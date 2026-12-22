@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from pick_moments import in_place, where  # noqa: E402
+from pick_moments import cause_of, in_place, where  # noqa: E402
 
 AVTOOLS = HERE / "avtools.swift"
 FFMPEG = shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").exists() else None)
@@ -143,12 +143,12 @@ def describe(row):
     """One line about any event, including kinds only this game has."""
     kind = row["type"]
     if kind == "death":
-        cause = row.get("cause", {})
-        by = " ".join(str(x) for x in (cause.get("kind"), cause.get("by") or cause.get("note")) if x)
-        ago = f" (last hit {cause['hitMsAgo']} ms before)" if "hitMsAgo" in cause else ""
+        cause = row.get("cause")
+        by = cause_of(row)
+        ago = f" (last hit {cause['hitMsAgo']} ms before)" if isinstance(cause, dict) and "hitMsAgo" in cause else ""
         return f"DEATH{in_place(row)}" + (f": {by}" if by else "") + ago
-    if kind == "hit" and "health" in row:
-        src = row.get("source", {})
+    if kind == "hit" and "health" in row and isinstance(row.get("source"), dict):
+        src = row["source"]
         return f"hit: health {row.get('before')} -> {row.get('health')}, {src.get('kind', '')} {src.get('by', '')}".rstrip(" ,")
     if row.get("text"):
         return f'{kind}: "{row["text"]}"'
