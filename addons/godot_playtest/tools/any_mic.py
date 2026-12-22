@@ -30,8 +30,9 @@ HEARD_DB = -45.0
 SILENT_DB = -80.0
 SETTLE_S = 0.3  # How much sound to wait for before saying when it began,
 TRIM_S = 10     # and how long to keep correcting that.
-# Keeps the sound in step with the clock when a device skips or drifts.
-CLOCK = f"asetpts=PTS-STARTPTS,aresample={RATE}:async=1:min_hard_comp=0.005:first_pts=0"
+# If a device really skips, silence fills the hole so the rest stays in time. Sound often arrives a few ms early or late,
+# which is normal, so anything under a tenth of a second is left alone. Patching that would cut holes in the voice.
+CLOCK = f"asetpts=PTS-STARTPTS,aresample={RATE}:async=1:min_hard_comp=0.1:first_pts=0"
 SOURCE = re.compile(r"^([* ]) (\S+) \[(.*)\] \((.*)\)\s*$")
 
 

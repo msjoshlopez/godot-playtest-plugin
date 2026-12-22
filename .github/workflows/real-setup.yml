@@ -120,6 +120,8 @@ jobs:
           pactl load-module module-null-sink sink_name=speakers
           pactl set-default-sink speakers
           pactl set-default-source voice.monitor
+          # A real microphone never stops sending. Without this, the pretend one sleeps between sounds.
+          nohup pacat --device=voice --latency-msec=20 /dev/zero >/dev/null 2>&1 &
       - name: The microphone
         if: always()
         run: $(cat python-path.txt) tests/real_mic.py paplay --latency-msec=20 --device=voice
