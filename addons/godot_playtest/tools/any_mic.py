@@ -150,6 +150,7 @@ class Mic:
         if wav_path:
             self.wav = wave.open(str(wav_path), "wb")
             self.wav.setparams((1, 2, RATE, 0, "NONE", None))
+        self.opened_ms = now_ms()
         # If this script is killed, the pipe closes and ffmpeg stops too.
         self.proc = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize", "32", "-analyzeduration", "0",
@@ -174,7 +175,7 @@ class Mic:
             this = now_ms() - self.samples * 1000 / RATE
             start = this if start is None else min(start, this)
             if self.first_ms is None and self.samples >= RATE * SETTLE_S:
-                self.first_ms = round(start)
+                self.first_ms = max(round(start), self.opened_ms)
             if self.wav:
                 self.wav.writeframesraw(data)
             self.peak = level(max(max(sound), -min(sound)))
