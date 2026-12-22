@@ -1,0 +1,73 @@
+# Runs the plugin's own setup steps and a real recording on clean Windows and Linux computers.
+name: Real setup
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  GODOT: 4.8-stable
+  PYTHON_PATH_FILE: ${{ github.workspace }}/python-path.txt
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Godot
+        run: |
+          gh release download $env:GODOT --repo godotengine/godot --pattern "Godot_v$($env:GODOT)_win64.exe.zip" --dir godot
+          Expand-Archive godot/*.zip godot
+          "GODOT_BIN=$((Get-ChildItem godot/*_console.exe).FullName)" >> $env:GITHUB_ENV
+          'config_version=5' | Set-Content project.godot
+      - name: Is winget here
+        run: winget --version
+      - name: Run the setup steps
+        run: |
+          & $env:GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
+          exit $LASTEXITCODE
+      - name: Say something
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $v = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $v.SetOutputToWaveFile("$pwd/said.wav"); $v.Speak("I jumped over the red spikes."); $v.Dispose()
+      - name: Record a tiny game
+        if: always()
+        run: |
+          & (Get-Content python-path.txt) -X utf8 tests/real_recording.py $env:GODOT_BIN said.wav
+          exit $LASTEXITCODE
+      - name: The test suite
+        if: always()
+        run: |
+          $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+          & (Get-Content python-path.txt) -X utf8 tests/test_playtest_plugin.py
+          exit $LASTEXITCODE
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Godot, a pretend screen and a pretend microphone
+        run: |
+          gh release download $GODOT --repo godotengine/godot --pattern "Godot_v${GODOT}_linux.x86_64.zip" --dir godot
+          unzip -q godot/*.zip -d godot
+          echo "GODOT_BIN=$(ls $PWD/godot/*.x86_64)" >> $GITHUB_ENV
+          echo 'config_version=5' > project.godot
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgl1-mesa-dri pulseaudio espeak-ng >/dev/null
+      - name: Run the setup steps
+        run: $GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
+      - name: Record a tiny game while talking
+        if: always()
+        run: |
+          espeak-ng -w said.wav "I jumped over the red spikes."
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=voice
+          pactl load-module module-null-sink sink_name=speakers
+          pactl set-default-sink speakers
+          pactl set-default-source voice.monitor
+          (while sleep 1; do paplay --device=voice said.wav; done) &
+          xvfb-run -a -s "-screen 0 1280x720x24" $(cat python-path.txt) tests/real_recording.py $GODOT_BIN said.wav --mic
+      - name: The test suite
+        if: always()
+        run: $(cat python-path.txt) tests/test_playtest_plugin.py
