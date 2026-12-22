@@ -7,7 +7,7 @@ Built so you never again finish a 20-minute playtest only to discover your micro
 ## What You Get
 
 - **One-click Playtest button** in the Godot Editor's top bar. It opens a window that says what's happening and puts the next thing to press right under it:
-  - **Live voice wave** drawn from the same CoreAudio + `AVAudioEngine` capture pipeline that records your voice (macOS), with a Godot-native fallback on Windows/Linux.
+  - **Live voice wave** from the same microphone and the same code that records your voice, so if it moves, you're being recorded. CoreAudio on macOS, ffmpeg on Windows and Linux.
   - **Microphone picker**, plus **Hear yourself**, which counts 3, 2, 1, beeps, records you for three seconds and plays it straight back.
   - **Plain-language mic problems with a fix button**: blocked by macOS privacy, muted or turned all the way down, silent, unplugged, or a built-in mic shut off by a closed laptop lid. If you press start before it has heard your voice, it asks first.
   - **Setup checks** for your controller, game sound, video tools, disk space and transcripts.
