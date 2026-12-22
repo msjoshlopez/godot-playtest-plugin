@@ -51,7 +51,7 @@ func _run() -> void:
 		_check(w._stage == w.Stage.GUIDE, "it opens on the setup steps")
 		w._buttons[0].pressed.emit()
 		await _picture(w, "2-installing")
-		await _until(func() -> bool: return idle.call() and w._install_id != "" and (w._missing().is_empty() or not w._install_notes.is_empty()), 420)
+		await _until(func() -> bool: return idle.call() and (w._missing().is_empty() or not w._install_notes.is_empty()), 420)
 		_check(w._missing().is_empty(), "Install what's needed got everything %s" % w._install_notes)
 		await _picture(w, "3-ready")
 	if not w._has("speech"):
