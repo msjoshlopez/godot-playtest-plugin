@@ -22,19 +22,13 @@ jobs:
           'config_version=5' | Set-Content project.godot
       - name: Is winget here
         run: winget --version
-      - name: Press the buttons in the real window
-        run: |
-          python -X utf8 tests/real_window.py $env:GODOT_BIN pictures --really-install
-          exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: window-windows, path: pictures }
       - name: Run the setup steps
         if: always()
         run: |
           & $env:GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
           exit $LASTEXITCODE
       - name: Say something
+        if: always()
         run: |
           Add-Type -AssemblyName System.Speech
           $v = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -50,6 +44,25 @@ jobs:
           $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WinGet\Links"
           & (Get-Content python-path.txt) -X utf8 tests/test_playtest_plugin.py
           exit $LASTEXITCODE
+  windows-window:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Godot
+        run: |
+          gh release download $env:GODOT --repo godotengine/godot --pattern "Godot_v$($env:GODOT)_win64.exe.zip" --dir godot
+          Expand-Archive godot/*.zip godot
+          "GODOT_BIN=$((Get-ChildItem godot/*_console.exe).FullName)" >> $env:GITHUB_ENV
+          'config_version=5' | Set-Content project.godot
+      - name: Press the buttons in the real window
+        run: |
+          python -X utf8 tests/real_window.py $env:GODOT_BIN pictures --really-install
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-windows, path: pictures }
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

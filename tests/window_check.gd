@@ -32,6 +32,7 @@ func _picture(w: Window, title: String) -> void:
 
 
 func _run() -> void:
+	print("window check: started")
 	await get_tree().create_timer(4.0).timeout
 	var base := EditorInterface.get_base_control()
 	var buttons := base.find_children("*", "Button", true, false).filter(func(b: Button) -> bool: return b.text == "Playtest")
