@@ -28,15 +28,20 @@ def main():
         'config_version=5\n[application]\nconfig/name="Tiny"\nrun/main_scene="res://main.tscn"\nrun/flush_stdout_on_print=true\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
         '[editor_plugins]\nenabled=PackedStringArray("res://addons/godot_playtest/plugin.cfg", "res://addons/window_check/plugin.cfg")\n', encoding="utf-8")
     log = out / "editor.log"
-    with log.open("w", encoding="utf-8") as stream:
-        editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
-                                  env={**os.environ, "WINDOW_CHECK_OUT": str(out)}, stdout=stream, stderr=stream)
-        try:
-            editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
-        except subprocess.TimeoutExpired:
-            editor.kill()
-            print("FAIL: it never finished")
-    print("the editor closed with code", editor.returncode)
+    # On GitHub's Windows computers, which have no graphics card, Godot 4.8's editor crashes in about 1 of 3 starts,
+    # with or without this plugin (5 of 16 and 6 of 16 on Dec 22, 2026). Only that crash, before the window opens, gets another try.
+    for _ in range(6):
+        with log.open("w", encoding="utf-8") as stream:
+            editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
+                                      env={**os.environ, "WINDOW_CHECK_OUT": str(out)}, stdout=stream, stderr=stream)
+            try:
+                editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
+            except subprocess.TimeoutExpired:
+                editor.kill()
+                print("FAIL: it never finished")
+        print("the editor closed with code", editor.returncode)
+        if editor.returncode != 0xC000001D or "Playtest button" in log.read_text(encoding="utf-8", errors="replace"):
+            break
     sys.path.insert(0, str(ROOT / "addons/godot_playtest/tools"))
     import transcribe
     if (transcribe.speech_dir() / "install.log").is_file():
