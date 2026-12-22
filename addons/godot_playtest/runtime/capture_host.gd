@@ -163,7 +163,7 @@ func _mount_target_scene() -> void:
 	get_tree().current_scene = game
 	_last_scene_name = game.name
 	_game_owns_markers = _detect_game_recorder(game)
-	_log_generic("room-enter", {"room": _last_scene_name, "scene": _target_scene})
+	_log_generic("scene-enter", {"scene": _last_scene_name, "file": _target_scene})
 
 
 func _attach_proxy(scene_node: Node) -> void:
@@ -306,7 +306,7 @@ func _process(_delta: float) -> void:
 		if cur.name != _last_scene_name:
 			_last_scene_name = cur.name
 			_game_owns_markers = _detect_game_recorder(cur)
-			_log_generic("room-enter", {"room": _last_scene_name, "scene": cur.scene_file_path})
+			_log_generic("scene-enter", {"scene": _last_scene_name, "file": cur.scene_file_path})
 
 	# Measure frame spikes for the generic log
 	var now_us := Time.get_ticks_usec()
@@ -325,7 +325,7 @@ func _process(_delta: float) -> void:
 				"physicsSteps": steps,
 				"physicsMs": snappedf(physics_ms, 0.01),
 				"processMs": snappedf(process_ms, 0.01),
-				"room": _last_scene_name,
+				"scene": _last_scene_name,
 				"mode": "paused" if get_tree().paused else "playing",
 			}
 			detail.merge(frame_costs())
@@ -424,7 +424,7 @@ func _input(event: InputEvent) -> void:
 
 func _emit_generic_marker(source: String) -> void:
 	_generic_marks += 1
-	_log_generic("marker", {"n": _generic_marks, "source": source, "room": _last_scene_name, "mode": "paused" if get_tree().paused else "playing"})
+	_log_generic("marker", {"n": _generic_marks, "source": source, "scene": _last_scene_name, "mode": "paused" if get_tree().paused else "playing"})
 	_show_marker_toast("Marked #%d" % _generic_marks)
 
 

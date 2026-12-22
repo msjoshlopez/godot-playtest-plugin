@@ -20,11 +20,17 @@ from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from pick_moments import in_place, where  # noqa: E402
+
 AVTOOLS = HERE / "avtools.swift"
 FFMPEG = shutil.which("ffmpeg") or ("/opt/homebrew/bin/ffmpeg" if Path("/opt/homebrew/bin/ffmpeg").exists() else None)
 if os.environ.get("PLAYTEST_NO_FFMPEG"):
     FFMPEG = None
-NOISY = {"input", "sample", "status", "fire", "frame-spike", "mode"}
+COUNTED = {"input", "frame-spike"}  # The report counts these in their own places.
+ALWAYS = {"room-enter", "scene-enter", "death", "marker", "stall", "stall-end"}
+RARE = 25   # A kind of event that happens more than this isn't a milestone, so it stays off the timeline.
+OFTEN = 8   # More than this in one moment, and it's counted instead of listed.
 
 
 def run(cmd):
@@ -114,15 +120,15 @@ def slow_frames(rows, video_time):
         return []
     lines = [
         "", "## Longest frame gaps", "",
-        "Up to ten gaps of at least 50 ms, including room/scene loads. Times are elapsed milliseconds.",
+        "Up to ten gaps of at least 50 ms, including loading. Times are elapsed milliseconds.",
         "Capture work during the update is included in Process. A dash means the recording lacks that measurement.", "",
-        "Video | Room | Mode | Gap | Physics steps | Physics | Process | Video read | Video write | Capture update",
+        "Video | Where | Mode | Gap | Physics steps | Physics | Process | Video read | Video write | Capture update",
         "--- | --- | --- | --- | --- | --- | --- | --- | --- | ---",
     ]
     for r in sorted(gaps, key=lambda item: -item["gapMs"])[:10]:
         cells = [
             clock(video_time(r)),
-            r.get("room") or "-",
+            where(r) or "-",
             r.get("mode") or "-",
             f"{r['gapMs']:.2f}",
             str(r.get("physicsSteps", "-")),
@@ -134,17 +140,19 @@ def slow_frames(rows, video_time):
 
 
 def describe(row):
+    """One line about any event, including kinds only this game has."""
     kind = row["type"]
-    skip = {"t", "type"}
     if kind == "death":
         cause = row.get("cause", {})
-        return f"DEATH in {row.get('room')}: {cause.get('kind')} {cause.get('by', '') or cause.get('note', '')} (last hit {cause.get('hitMsAgo', '?')} ms before)"
-    if kind == "hit":
+        by = " ".join(str(x) for x in (cause.get("kind"), cause.get("by") or cause.get("note")) if x)
+        ago = f" (last hit {cause['hitMsAgo']} ms before)" if "hitMsAgo" in cause else ""
+        return f"DEATH{in_place(row)}" + (f": {by}" if by else "") + ago
+    if kind == "hit" and "health" in row:
         src = row.get("source", {})
-        return f"hit: health {row.get('before')} -> {row.get('health')}, {src.get('kind')} {src.get('by', '')}"
-    if kind in ("goal-line", "step-line"):
-        return f'{kind}: "{row.get("text", "")}"'
-    parts = [f"{k}={json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in row.items() if k not in skip]
+        return f"hit: health {row.get('before')} -> {row.get('health')}, {src.get('kind', '')} {src.get('by', '')}".rstrip(" ,")
+    if row.get("text"):
+        return f'{kind}: "{row["text"]}"'
+    parts = [f"{k}={json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in row.items() if k not in ("t", "type")]
     return f"{kind}: " + ", ".join(parts)[:200]
 
 
@@ -218,21 +226,17 @@ def main():
 
     counts = Counter(r["type"] for r in rows)
     lines += ["", "## Session at a glance", ""]
-    lines.append(", ".join(
-        f"{k} {counts[k]}"
-        for k in ("room-enter", "death", "hit", "marker", "stall", "puzzle-try", "side-choice", "claw", "frame-spike", "input")
-        if counts.get(k)
-    ) or "no events")
+    lines.append(", ".join(f"{kind} {n}" for kind, n in counts.most_common(20)) or "no events")
     lines += slow_frames(rows, vs)
 
     lines += ["", "## Timeline", "", "Video time | What", "--- | ---"]
     for r in rows:
-        if r["type"] in ("room-enter", "scene-enter", "death", "marker", "stall", "stall-end", "side-choice", "puzzle-try", "goal-line", "session-end", "cap-reached"):
+        if r["type"] in ALWAYS or (r["type"] not in COUNTED and counts[r["type"]] <= RARE):
             lines.append(f"{clock(vs(r))} | {describe(r).replace('|', '/')}")
 
     lines += ["", "## Moments", ""]
     for m, res in zip(picked["moments"], results):
-        lines.append(f"### {m['id']}: {', '.join(m['kinds'])} at {clock(m['anchorS'])} ({clock(m['start'])} to {clock(m['end'])}, rooms {', '.join(m['rooms']) or '?'})")
+        lines.append(f"### {m['id']}: {', '.join(m['kinds'])} at {clock(m['anchorS'])} ({clock(m['start'])} to {clock(m['end'])}, in {', '.join(m['places']) or 'an unnamed place'})")
         lines.append("")
         for reason in m["reasons"]:
             lines.append(f"- **{reason['type']}** at {clock(reason['atS'])}: {reason['detail']}")
@@ -247,12 +251,13 @@ def main():
         if said:
             lines += ["", "Player said:", ""]
             lines += [f"> [{clock(s['start'])}] {s['text']}" for s in said]
-        events = [r for r in inside if r["type"] not in NOISY]
-        if events:
+        kinds = Counter(r["type"] for r in inside if r["type"] not in COUNTED)
+        if kinds:
             lines += ["", "Events:", ""]
-            lines += [f"- {clock(vs(r))} {describe(r)}" for r in events[:60]]
-            if len(events) > 60:
-                lines.append(f"- ... {len(events) - 60} more")
+            lines += [f"- {clock(vs(r))} {describe(r)}" for r in inside if 0 < kinds[r["type"]] <= OFTEN or (r["type"] in ALWAYS)]
+            often = [f"{kind} x{n}" for kind, n in kinds.most_common() if n > OFTEN and kind not in ALWAYS]
+            if often:
+                lines.append("- Often: " + ", ".join(often))
         lines.append("")
 
     (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -12,6 +12,7 @@ Verifies:
 import json
 import os
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -333,10 +334,10 @@ def test_synthetic_pipeline():
         # 2. Write generic_events.jsonl (no custom events.jsonl!) and verify pick_moments + cut_clips
         events = [
             {"type": "header", "schema": 1, "sessionId": sess.name, "startUnixMs": start_unix, "startIso": "2026-12-19T15:00:00", "game": "Sample Game", "engine": "4.6.0", "build": "editor", "generic": True},
-            {"t": 200, "type": "room-enter", "room": "Level1"},
+            {"t": 200, "type": "scene-enter", "scene": "Level1", "file": "res://level1.tscn"},
             {"t": 900, "type": "input", "action": "jump", "down": True, "device": "key"},
-            {"t": 1500, "type": "marker", "n": 1, "source": "key", "room": "Level1", "mode": "playing"},
-            {"t": 2400, "type": "frame-spike", "gapMs": 82.5, "workMs": 35.0, "physicsSteps": 2, "physicsMs": 14.0, "processMs": 21.0, "readbackMs": 1.5, "videoWriteMs": 0.8, "captureProcessMs": 0.2, "room": "Level1", "mode": "playing"},
+            {"t": 1500, "type": "marker", "n": 1, "source": "key", "scene": "Level1", "mode": "playing"},
+            {"t": 2400, "type": "frame-spike", "gapMs": 82.5, "workMs": 35.0, "physicsSteps": 2, "physicsMs": 14.0, "processMs": 21.0, "readbackMs": 1.5, "videoWriteMs": 0.8, "captureProcessMs": 0.2, "scene": "Level1", "mode": "playing"},
             {"t": 3400, "type": "session-end", "reason": "F9"},
         ]
         (sess / "generic_events.jsonl").write_text("\n".join(json.dumps(r) for r in events) + "\n", encoding="utf-8")
@@ -354,6 +355,48 @@ def test_synthetic_pipeline():
         check("—" not in report, "report.md uses plain dashes without em dashes")
         clips = json.loads((sess / "clips.json").read_text(encoding="utf-8"))
         check(len(clips["moments"]) == 1 and clips["moments"][0]["clip"] and len(clips["moments"][0]["frames"]) == 3, "cut_clips produces mp4 clip and 3 stills")
+
+
+def test_any_games_events():
+    """A farming game with events of its own. Nothing in the tools knows about any of these."""
+    with tempfile.TemporaryDirectory(prefix="playtest-farm-") as tmp:
+        folder = Path(tmp)
+        rows = [{"type": "header", "startUnixMs": 1000, "game": "Moon Farmer"},
+                {"t": 100, "type": "scene-enter", "scene": "Farm", "file": "res://farm.tscn"},
+                {"t": 4000, "type": "level-up", "scene": "Farm", "level": 2},
+                {"t": 5000, "type": "villager-line", "text": "Nice turnips"},
+                {"t": 9000, "type": "death", "scene": "Mine", "cause": {"kind": "enemy", "by": "slime"}},
+                {"t": 9500, "type": "death"}]
+        rows += [{"t": 6000 + i * 50, "type": "water-crop", "n": i} for i in range(40)]
+        (folder / "events.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        (folder / "recording.json").write_text(json.dumps({"seconds": 12}), encoding="utf-8")
+        for tool in ("pick_moments.py", "cut_clips.py"):
+            r = subprocess.run([sys.executable, str(TOOLS / tool), str(folder)], capture_output=True, text=True)
+            check(r.returncode == 0, f"{tool} reads another game's events {r.stderr[-300:]}")
+        report = (folder / "report.md").read_text(encoding="utf-8")
+        timeline = report[report.index("## Timeline"):report.index("## Moments")]
+        check("level-up: scene=Farm, level=2" in timeline and 'villager-line: "Nice turnips"' in timeline, "its own events are on the timeline")
+        check("water-crop" not in timeline and "water-crop x40" in report and "water-crop 40" in report, "and very common ones are counted instead")
+        check("DEATH in Mine: enemy slime" in report and "died in Mine: enemy slime" in report and "?" not in report.split("## Session")[1], "with no blanks where it left something out")
+        check(not re.search(r"\b(room|claw|puzzle)", report, re.I), "and no words from anyone else's game")
+
+
+def test_readme_settings():
+    """People copy this, so Godot has to be able to read it."""
+    godot = find_godot()
+    if not godot:
+        return
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="playtest-readme-") as tmp:
+        proj = Path(tmp)
+        shutil.copytree(ADDON, proj / "addons/godot_playtest")
+        (proj / "project.godot").write_text("config_version=5\n", encoding="utf-8")
+        (proj / "playtest.cfg").write_text(readme.split("```ini\n")[1].split("```")[0], encoding="utf-8")
+        (proj / "t.gd").write_text('extends SceneTree\nfunc _init() -> void:\n\tprint("CFG ", JSON.stringify(load("res://addons/godot_playtest/playtest_config.gd").load_project_config()))\n\tquit()\n', encoding="utf-8")
+        r = subprocess.run([godot, "--headless", "--path", tmp, "--script", "t.gd"], capture_output=True, encoding="utf-8", timeout=60, env=dict(os.environ, HOME=tmp))
+        line = next((x for x in r.stdout.splitlines() if x.startswith("CFG ")), "CFG {}")
+        cfg = json.loads(line[4:])
+        check(cfg.get("project_name") == "My Game" and cfg.get("quick_seconds") == 45 and cfg.get("pre_check_script") == "res://tools/before_playtest.py", f"Godot reads the settings shown in the README {r.stderr[-200:]}")
 
 
 def test_godot_script_compile():
@@ -412,6 +455,8 @@ def main():
     test_own_speech_tool()
     test_preflight()
     test_synthetic_pipeline()
+    test_any_games_events()
+    test_readme_settings()
     test_godot_script_compile()
     print(f"\nResult: {total - len(failures)}/{total} checks passed.")
     return 1 if failures else 0

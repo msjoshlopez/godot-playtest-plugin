@@ -47,21 +47,34 @@ Drop an optional `playtest.cfg` in your project root to change the defaults:
 
 ```ini
 [playtest]
-project_name = "My Game"
-output_dir = "res://playtests"
-fps = 30
-width = 1280
-height = 720
-quick_seconds = 45
-language = "auto"  # Or a code such as "en" or "ja"
-whisper_model = "res://tools/playtest/models/ggml-large-v3-turbo.bin"
-pre_check_script = "res://tools/check_native_test_processes.py"
-controls_hint = "Talk and play as usual. Press F8 to mark a moment. Press F9 to finish."
+project_name="My Game"
+output_dir="res://playtests"
+fps=30
+width=1280
+height=720
+quick_seconds=45
+; auto, or a code such as en or ja
+language="auto"
+controls_hint="Talk and play as usual. Press F8 to mark a moment. Press F9 to finish."
+; A whisper.cpp model, if you'd rather use your own
+whisper_model="res://models/ggml-large-v3-turbo.bin"
+; A Python script to run before and after each recording. If it fails, the recording doesn't start
+pre_check_script="res://tools/before_playtest.py"
 ```
 
 ## Optional Game Event Hook
 
-Any game works out of the box with the built-in generic event logger. If your game writes richer domain events (deaths, stalls, room IDs, combat hits) to `user://playtests/<session-id>/events.jsonl` whenever `--record-playtest --playtest-session=<id>` is passed on the user command line, Playtest Studio automatically prefers your rich `events.jsonl` over `generic_events.jsonl` and exposes a `"Capture"` child node with `frame_costs() -> Dictionary` on your active scene.
+Any game works without this. The built-in log already has scene changes, button presses, marks and slow frames.
+
+To add your own events, such as deaths, level-ups or puzzle attempts, write them one per line to `user://playtests/<session-id>/events.jsonl` when the game is started with `--record-playtest --playtest-session=<id>`. The first line is a header with the start time in milliseconds:
+
+```json
+{"type": "header", "startUnixMs": 1766180000000, "game": "My Game"}
+{"t": 5200, "type": "level-up", "scene": "Farm", "level": 2}
+{"t": 9100, "type": "death", "scene": "Mine", "cause": {"kind": "enemy", "by": "slime"}}
+```
+
+`t` is milliseconds since the start. Use any `type` names you like, and they show up in the report. `death` and `stall` also get their own clips. Your file replaces the built-in log. While recording, your main scene also has a `Capture` child with `frame_costs() -> Dictionary`, if you want to log what recording costs.
 
 ## Troubleshooting Silent Mics on macOS
 

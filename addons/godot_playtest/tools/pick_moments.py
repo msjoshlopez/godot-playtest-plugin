@@ -26,8 +26,17 @@ TALK_JOIN_S = 4.0
 SPIKE_CLUSTER_S = 2.0
 SPIKE_KEEP_GAP_MS = 50.0
 SPIKE_KEEP_COUNT = 3
-SPIKE_AFTER_ROOM_S = 1.5
+SPIKE_AFTER_LOAD_S = 1.5
 PRIORITY = {"death": 0, "marker": 1, "stall": 2, "frame-spike": 3, "talk": 4}
+
+
+def where(row):
+    """Where in the game something happened. Games can say "room", and the built-in log says "scene"."""
+    return row.get("room") or row.get("scene") or ""
+
+
+def in_place(row):
+    return f" in {where(row)}" if where(row) else ""
 
 
 def read_events(path):
@@ -77,22 +86,22 @@ def offset_seconds(header, recording_path, forced):
 def anchors(rows, talk, offset):
     v = lambda t_ms: offset + t_ms / 1000.0
     out = []
-    room_enters = [v(r["t"]) for r in rows if r["type"] in ("room-enter", "scene-enter")]
+    loads = [v(r["t"]) for r in rows if r["type"] in ("room-enter", "scene-enter")]
     for r in rows:
         kind = r["type"]
         if kind == "death":
             at = v(r["t"])
             cause = r.get("cause", {})
             by = cause.get("by") or cause.get("note") or ""
-            out.append(("death", at, at - PAD["death"][0], at + PAD["death"][1], f"died in {r.get('room', '?')}: {cause.get('kind', '?')} {by}".strip()))
+            out.append(("death", at, at - PAD["death"][0], at + PAD["death"][1], f"died{in_place(r)}: {cause.get('kind', '')} {by}".strip(" :")))
         elif kind == "marker":
             at = v(r["t"])
-            out.append(("marker", at, at - PAD["marker"][0], at + PAD["marker"][1], f"marker {r.get('n', '')} in {r.get('room', '?')} ({r.get('source', '')})"))
+            out.append(("marker", at, at - PAD["marker"][0], at + PAD["marker"][1], f"marker {r.get('n', '')}{in_place(r)} ({r.get('source', '')})"))
 
     stalls = {}
     for r in rows:
         if r["type"] in ("stall", "stall-end"):
-            s = stalls.setdefault(r.get("sinceT"), {"room": r.get("room"), "last": r["t"], "played": 0, "by": None})
+            s = stalls.setdefault(r.get("sinceT"), {"in": in_place(r), "last": r["t"], "played": 0, "by": None})
             s["last"] = r["t"]
             s["played"] = max(s["played"], int(r.get("playedMs", 0)))
             if r["type"] == "stall-end":
@@ -101,7 +110,7 @@ def anchors(rows, talk, offset):
         end = v(s["last"])
         start = max(v(since if since is not None else s["last"]), end - STALL_LOOKBACK_S)
         ended = f", ended by {s['by']}" if s["by"] else ", still stuck"
-        out.append(("stall", end, start - PAD["stall"][0], end + PAD["stall"][1], f"no progress for {s['played'] / 1000:.0f} s of play in {s['room']}{ended}"))
+        out.append(("stall", end, start - PAD["stall"][0], end + PAD["stall"][1], f"no progress for {s['played'] / 1000:.0f} s of play{s['in']}{ended}"))
 
     spikes = [r for r in rows if r["type"] == "frame-spike"]
     cluster = []
@@ -112,10 +121,10 @@ def anchors(rows, talk, offset):
         at = v(cluster[0]["t"])
         worst = max(max(float(c.get("gapMs", 0)), float(c.get("workMs", 0))) for c in cluster)
         count = sum(1 + int(c.get("skippedSince", 0)) for c in cluster)
-        after_room = any(0 <= at - e <= SPIKE_AFTER_ROOM_S for e in room_enters)
-        if (worst >= SPIKE_KEEP_GAP_MS and not after_room) or count >= SPIKE_KEEP_COUNT:
+        loading = any(0 <= at - e <= SPIKE_AFTER_LOAD_S for e in loads)
+        if (worst >= SPIKE_KEEP_GAP_MS and not loading) or count >= SPIKE_KEEP_COUNT:
             end = v(cluster[-1]["t"])
-            out.append(("frame-spike", at, at - PAD["frame-spike"][0], end + PAD["frame-spike"][1], f"{count} slow frame(s), worst {worst:.0f} ms, in {cluster[0].get('room', '?')}"))
+            out.append(("frame-spike", at, at - PAD["frame-spike"][0], end + PAD["frame-spike"][1], f"{count} slow frame(s), worst {worst:.0f} ms{in_place(cluster[0])}"))
 
     for r in spikes:
         if cluster and (r["t"] - cluster[-1]["t"]) / 1000.0 > SPIKE_CLUSTER_S:
@@ -196,7 +205,7 @@ def main():
     moments = []
     for i, w in enumerate(windows, 1):
         w["reasons"].sort(key=lambda r: (PRIORITY.get(r["type"], 9), r["atS"]))
-        rooms = sorted({r.get("room") for r in rows if r.get("room") and w["start"] <= offset + r["t"] / 1000.0 <= w["end"]})
+        places = sorted({where(r) for r in rows if where(r) and w["start"] <= offset + r["t"] / 1000.0 <= w["end"]})
         moments.append({
             "id": f"m{i:03d}",
             "start": round(w["start"], 2),
@@ -205,7 +214,7 @@ def main():
             "anchorS": w["reasons"][0]["atS"],
             "kinds": sorted({r["type"] for r in w["reasons"]}, key=lambda k: PRIORITY.get(k, 9)),
             "reasons": w["reasons"],
-            "rooms": rooms,
+            "places": places,
             "gameStartMs": round((w["start"] - offset) * 1000),
             "gameEndMs": round((w["end"] - offset) * 1000),
         })
