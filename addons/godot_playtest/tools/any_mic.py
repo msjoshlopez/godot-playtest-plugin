@@ -27,6 +27,7 @@ import transcribe  # noqa: E402,F401  Also makes a freshly installed ffmpeg find
 IS_WIN = platform.system() == "Windows"
 RATE = 16000
 HEARD_DB = -45.0
+SILENT_DB = -80.0
 SETTLE_S = 0.3
 # Keeps the sound in step with the clock when a device skips or drifts.
 CLOCK = f"asetpts=PTS-STARTPTS,aresample={RATE}:async=1:min_hard_comp=0.005:first_pts=0"
@@ -135,11 +136,12 @@ class Mic:
         system = sound_system() if platform.system() != "Darwin" else "avfoundation"
         source = {
             "dshow": ["-audio_buffer_size", "50", "-i", f"audio={device['uid']}"],
-            "pulse": ["-fragment_size", "9600", "-i", device["uid"]],
+            "pulse": ["-i", device["uid"]],
             "alsa": ["-i", device["uid"]],
             "avfoundation": ["-i", "none:default"],
         }[system]
         self.device = device
+        self.blocked = blocked_by_windows()
         self.rms = self.peak = self.loudest = -96.0
         self.recent = []
         self.heard = False
@@ -156,7 +158,9 @@ class Mic:
             ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize", "32", "-analyzeduration", "0",
              "-f", system] + source
             + ["-ac", "1", "-af", CLOCK, "-flush_packets", "1", "-f", "s16le", "pipe:1"],
-            stdout=subprocess.PIPE, stderr=None if wav_path else subprocess.DEVNULL)
+            stdout=subprocess.PIPE, stderr=None if wav_path else subprocess.DEVNULL,
+            # Without this, Linux may save up sound and hand it over in one late lump.
+            env={**os.environ, "PULSE_LATENCY_MSEC": "30"})
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
 
@@ -197,6 +201,8 @@ class Mic:
             self.wav.close()
 
     def report(self, state):
+        if self.blocked and self.loudest <= SILENT_DB:
+            state = "denied"  # Only if nothing gets through. A setting that has no effect here shouldn't stop anyone.
         return snapshot(state, self.device, rmsDb=self.rms, peakDb=self.peak, maxPeakDb=self.loudest,
                         recentPeakDb=max((p for _, p in self.recent), default=-96.0), heardSignal=self.heard, lastBufferMs=self.last_ms)
 
@@ -239,9 +245,6 @@ def keep_mute_current(device, wanted):
 
 def listen(args, wanted, on_tick, wav_path=None):
     """Opens the microphone and calls on_tick(mic) about 20 times a second. Returns the exit code mac_mic would."""
-    if blocked_by_windows():
-        on_tick(None, "denied", None)
-        return 3
     device = choose(args.device)
     if device is None:
         on_tick(None, "no-device", None)
@@ -258,8 +261,8 @@ def listen(args, wanted, on_tick, wav_path=None):
     finally:
         mic.close()
     if failed:
-        on_tick(None, "error", device)
-    return 4 if failed else 0
+        on_tick(None, "denied" if mic.blocked else "error", device)
+    return 0 if not failed else 3 if mic.blocked else 4
 
 
 def meter(args):

@@ -22,6 +22,14 @@ jobs:
           'config_version=5' | Set-Content project.godot
       - name: Pretend speakers and microphone
         uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a
+      - name: Turn on microphone access, like Settings > Privacy > Microphone does
+        run: |
+          $k = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+          foreach ($p in "HKLM:\$k", "HKCU:\$k", "HKCU:\$k\NonPackaged") {
+            "$p was: $((Get-ItemProperty $p -ErrorAction SilentlyContinue).Value)"
+            New-Item $p -Force -ErrorAction SilentlyContinue | Out-Null
+            Set-ItemProperty $p -Name Value -Value Allow
+          }
       - name: Say something
         run: |
           Add-Type -AssemblyName System.Speech
@@ -65,6 +73,14 @@ jobs:
           'config_version=5' | Set-Content project.godot
       - name: Pretend speakers and microphone
         uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a
+      - name: Turn on microphone access, like Settings > Privacy > Microphone does
+        run: |
+          $k = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+          foreach ($p in "HKLM:\$k", "HKCU:\$k", "HKCU:\$k\NonPackaged") {
+            "$p was: $((Get-ItemProperty $p -ErrorAction SilentlyContinue).Value)"
+            New-Item $p -Force -ErrorAction SilentlyContinue | Out-Null
+            Set-ItemProperty $p -Name Value -Value Allow
+          }
       - name: Say something
         run: |
           Add-Type -AssemblyName System.Speech
