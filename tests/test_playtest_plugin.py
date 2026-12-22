@@ -78,7 +78,7 @@ def test_mac_mic():
         json_p = Path(tmp) / "test.json"
         rt = subprocess.run([
             sys.executable, str(TOOLS / "run_session.py"),
-            "--mic-test", "--mac-mic-bin", mac_bin,
+            "--mic-test", "--mic-tool", mac_bin,
             "--out-wav", str(wav_p), "--out-json", str(json_p), "--seconds", "0.6",
         ], capture_output=True, text=True)
         tr = json.loads(json_p.read_text(encoding="utf-8")) if json_p.is_file() else {}
@@ -154,8 +154,7 @@ def test_mac_mic():
 
 
 # Stands in for mac_mic record. Each sample holds its own time in 10 ms steps, so a cut shows where it was made.
-FAKE_MIC = """#!{python}
-import struct, sys, time, wave
+FAKE_MIC = """import struct, sys, time, wave
 from pathlib import Path
 d = Path(sys.argv[sys.argv.index("--dir") + 1])
 start = time.time_ns() // 1_000_000
@@ -171,15 +170,11 @@ w.close()
 
 def test_hear_yourself_cut():
     """Hear yourself opens the mic during the countdown but keeps only what comes after the beep."""
-    if platform.system() == "Windows":
-        print("SKIP: Hear yourself (macOS only)")
-        return
     with tempfile.TemporaryDirectory(prefix="playtest-hear-") as tmp:
-        fake = Path(tmp) / "mic"
-        fake.write_text(FAKE_MIC.format(python=sys.executable), encoding="utf-8")
-        fake.chmod(0o755)
+        fake = Path(tmp) / "mic.py"
+        fake.write_text(FAKE_MIC, encoding="utf-8")
         proc = subprocess.Popen([
-            sys.executable, str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mac-mic-bin", str(fake),
+            sys.executable, str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mic-tool", str(fake),
             "--out-wav", str(Path(tmp) / "hear.wav"), "--out-json", str(Path(tmp) / "hear.json"), "--seconds", "0.5",
         ])
         started = Path(tmp) / "hear" / "voice-start"
@@ -198,6 +193,31 @@ def test_hear_yourself_cut():
         want = go - int(started.read_text())
         check(result.get("ok") is True and frames == 8000, f"Hear yourself keeps exactly the time asked for ({frames} frames)")
         check(abs((first - 1000) * 10 - want) <= 10, f"Hear yourself starts after the beep ({(first - 1000) * 10} ms, want {want})")
+
+
+def test_any_mic():
+    """How Windows and Linux list their microphones, and who has to be alive for one to stay on."""
+    import any_mic
+    linux = """Auto-detected sources for pulse:
+  alsa_output.pci-0000_00_1f.3.analog-stereo.monitor [Monitor of Built-in Audio Analog Stereo] (none)
+  alsa_input.usb-Blue_Yeti-00.analog-stereo [Yeti [USB] Stereo] (none)
+* alsa_input.pci-0000_00_1f.3.analog-stereo [Built-in Audio Analog Stereo] (none)
+"""
+    check([d[2] for d in any_mic.parse_sources(linux)] == ["Built-in Audio Analog Stereo", "Yeti [USB] Stereo"], "Linux microphones: the default first, no speaker echoes")
+    windows = """Auto-detected sources for dshow:
+  @device_pnp_\\\\?\\usb#vid_046d&pid_085c#1 [HD Pro Webcam C920] (video)
+  @device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\wave_{A} [Mikrofon (Realtek(R) Audio)] (audio)
+"""
+    check(any_mic.parse_sources(windows) == [(False, "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\wave_{A}", "Mikrofon (Realtek(R) Audio)")], "Windows microphones: no cameras")
+    older = '[dshow @ 0001] "HD Pro Webcam C920" (video)\n[dshow @ 0001] "Mikrofon (Realtek(R) Audio)" (audio)\n'
+    check([d[2] for d in any_mic.parse_dshow_list(older)] == ["Mikrofon (Realtek(R) Audio)"], "Windows microphones from an older ffmpeg")
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    alive = any_mic.watch_owner(other.pid)
+    was = alive()
+    still = alive() and other.poll() is None
+    other.kill()
+    other.wait()
+    check(was and still and not alive(), "the mic helper notices when Godot is gone, and leaves it running")
 
 
 def test_own_speech_tool():
@@ -293,7 +313,6 @@ def test_synthetic_pipeline():
             "videoStartUnixMs": start_unix,
             "micStartUnixMs": start_unix - 200,
             "micEndedEarly": False,
-            "micBackend": "mac_mic",
             "micDeviceUid": "BuiltInMicrophoneDevice",
             "micDeviceName": "Test Silent Mic",
             "projectName": "Sample Game",
@@ -389,6 +408,7 @@ def test_godot_script_compile():
 def main():
     test_mac_mic()
     test_hear_yourself_cut()
+    test_any_mic()
     test_own_speech_tool()
     test_preflight()
     test_synthetic_pipeline()

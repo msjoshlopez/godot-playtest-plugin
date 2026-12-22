@@ -20,6 +20,13 @@ jobs:
           Expand-Archive godot/*.zip godot
           "GODOT_BIN=$((Get-ChildItem godot/*_console.exe).FullName)" >> $env:GITHUB_ENV
           'config_version=5' | Set-Content project.godot
+      - name: Pretend speakers and microphone
+        uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a
+      - name: Say something
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $v = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $v.SetOutputToWaveFile("$pwd/said.wav"); $v.Speak("I jumped over the red spikes."); $v.Dispose()
       - name: Is winget here
         run: winget --version
       - name: Run the setup steps
@@ -27,16 +34,16 @@ jobs:
         run: |
           & $env:GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
           exit $LASTEXITCODE
-      - name: Say something
+      - name: The microphone
         if: always()
         run: |
-          Add-Type -AssemblyName System.Speech
-          $v = New-Object System.Speech.Synthesis.SpeechSynthesizer
-          $v.SetOutputToWaveFile("$pwd/said.wav"); $v.Speak("I jumped over the red spikes."); $v.Dispose()
+          $env:PATH += ";$env:LOCALAPPDATA\Microsoft\WinGet\Links"
+          & (Get-Content python-path.txt) -X utf8 tests/real_mic.py python -c "import sys, winsound; winsound.PlaySound(sys.argv[1], winsound.SND_FILENAME)"
+          exit $LASTEXITCODE
       - name: Record a tiny game
         if: always()
         run: |
-          & (Get-Content python-path.txt) -X utf8 tests/real_recording.py $env:GODOT_BIN said.wav
+          & (Get-Content python-path.txt) -X utf8 tests/real_recording.py $env:GODOT_BIN said.wav python -c "import sys, winsound; winsound.PlaySound(sys.argv[1], winsound.SND_FILENAME)"
           exit $LASTEXITCODE
       - name: The test suite
         if: always()
@@ -56,9 +63,16 @@ jobs:
           Expand-Archive godot/*.zip godot
           "GODOT_BIN=$((Get-ChildItem godot/*_console.exe).FullName)" >> $env:GITHUB_ENV
           'config_version=5' | Set-Content project.godot
+      - name: Pretend speakers and microphone
+        uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a
+      - name: Say something
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $v = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $v.SetOutputToWaveFile("$pwd/said.wav"); $v.Speak("I jumped over the red spikes."); $v.Dispose()
       - name: Press the buttons in the real window
         run: |
-          python -X utf8 tests/real_window.py $env:GODOT_BIN pictures --really-install
+          python -X utf8 tests/real_window.py $env:GODOT_BIN pictures --really-install said.wav python -c "import sys, winsound; winsound.PlaySound(sys.argv[1], winsound.SND_FILENAME)"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
@@ -78,13 +92,7 @@ jobs:
           sudo apt-get install -y -qq xvfb libgl1-mesa-dri pulseaudio espeak-ng >/dev/null
       - name: Run the setup steps
         run: $GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
-      - name: Open the real window
-        if: always()
-        run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/real_window.py $GODOT_BIN pictures --really-install
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: window-linux, path: pictures }
-      - name: Record a tiny game while talking
+      - name: Start the pretend microphone
         if: always()
         run: |
           espeak-ng -w said.wav "I jumped over the red spikes."
@@ -93,8 +101,18 @@ jobs:
           pactl load-module module-null-sink sink_name=speakers
           pactl set-default-sink speakers
           pactl set-default-source voice.monitor
-          (while sleep 1; do paplay --device=voice said.wav; done) &
-          xvfb-run -a -s "-screen 0 1280x720x24" $(cat python-path.txt) tests/real_recording.py $GODOT_BIN said.wav --mic
+      - name: The microphone
+        if: always()
+        run: $(cat python-path.txt) tests/real_mic.py paplay --latency-msec=20 --device=voice
+      - name: Open the real window
+        if: always()
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/real_window.py $GODOT_BIN pictures --really-install said.wav paplay --device=voice
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-linux, path: pictures }
+      - name: Record a tiny game while talking
+        if: always()
+        run: xvfb-run -a -s "-screen 0 1280x720x24" $(cat python-path.txt) tests/real_recording.py $GODOT_BIN said.wav paplay --device=voice
       - name: The test suite
         if: always()
         run: $(cat python-path.txt) tests/test_playtest_plugin.py

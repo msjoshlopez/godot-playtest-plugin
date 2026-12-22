@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Opens the real Playtest window in the Godot editor and presses its Install buttons. It installs software.
 
-Usage: python3 real_window.py <godot> <folder for the pictures> --really-install
+Usage: python3 real_window.py <godot> <folder for the pictures> --really-install [speech.wav play command...]
+With a speech file and a command that plays it into the microphone, it checks the microphone buttons too.
 """
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
+
+from real_mic import Talking
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +21,7 @@ def main():
     if "--really-install" not in sys.argv:
         sys.exit("This installs software. Add --really-install to go ahead.")
     out = Path(sys.argv[2]).resolve()
+    talk = sys.argv[sys.argv.index("--really-install") + 1:]
     out.mkdir(parents=True, exist_ok=True)
     proj = Path(tempfile.mkdtemp(prefix="playtest window ")) / "Game"
     shutil.copytree(ROOT / "addons/godot_playtest", proj / "addons/godot_playtest")
@@ -31,14 +36,15 @@ def main():
     # On GitHub's Windows computers, which have no graphics card, Godot 4.8's editor crashes in about 1 of 3 starts,
     # with or without this plugin (5 of 16 and 6 of 16 on Dec 22, 2026). Only that crash, before the window opens, gets another try.
     for _ in range(6):
-        with log.open("w", encoding="utf-8") as stream:
-            editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
-                                      env={**os.environ, "WINDOW_CHECK_OUT": str(out)}, stdout=stream, stderr=stream)
-            try:
-                editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
-            except subprocess.TimeoutExpired:
-                editor.kill()
-                print("FAIL: it never finished")
+        with Talking(talk[1:], Path(talk[0]).resolve()) if talk else nullcontext():
+            with log.open("w", encoding="utf-8") as stream:
+                editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
+                                          env={**os.environ, "WINDOW_CHECK_OUT": str(out), "WINDOW_CHECK_TALK": "1" if talk else ""}, stdout=stream, stderr=stream)
+                try:
+                    editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
+                except subprocess.TimeoutExpired:
+                    editor.kill()
+                    print("FAIL: it never finished")
         print("the editor closed with code", editor.returncode)
         if editor.returncode != 0xC000001D or "Playtest button" in log.read_text(encoding="utf-8", errors="replace"):
             break

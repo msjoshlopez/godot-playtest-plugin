@@ -31,8 +31,14 @@ const COUNT_FROM := 3
 const TALK_SECONDS := 3
 const BEEP_CLEAR_MS := 250  # What you hear back starts here, so the beep isn't in it.
 
-const PRIVACY_URL := "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-const SOUND_URL := "x-apple.systempreferences:com.apple.preference.sound?input"
+## Where each system keeps these settings. Linux has no address that works on every desktop, so it gets Check again.
+const SETTINGS_PAGES := {
+	"macOS": {
+		"privacy": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+		"sound": "x-apple.systempreferences:com.apple.preference.sound?input",
+	},
+	"Windows": {"privacy": "ms-settings:privacy-microphone", "sound": "ms-settings:sound"},
+}
 
 enum Stage { SETUP, GUARD, RECORDING, SAVING, DONE, FAILED, GUIDE }
 
@@ -55,7 +61,6 @@ const MIC_WORDS := {
 	"playback": ["done", "Playing it back", "If that sounds like you, you're set.", ""],
 	"test_silent": ["warn", "That came back silent", "Look for a mute switch on %s, or choose another one.", "sound"],
 	"test_failed": ["warn", "The test didn't record", "Check again, or choose another microphone.", "again"],
-	"no_preview": ["idle", "Ready to record", "To check your mic here, turn on Audio > Driver > Enable Input in Project Settings.", ""],
 }
 ## Coming back to the window in one of these states checks again by itself.
 const RECHECK_ON_FOCUS := ["none", "helper", "blocked", "asking", "muted", "silent", "lid", "error"]
@@ -80,18 +85,13 @@ var _preflight_json_path: String = ""
 var _meter_pid: int = -1
 var _meter_status_path: String = ""
 var _meter_stop_path: String = ""
-var _mac_mic_bin: String = ""
+var _mic_tool: String = ""
 var _test_pid: int = -1
 var _test_folder: String = ""
 var _count_started_ms: int = 0
-var _playback_pid: int = -1
 var _runner_pid: int = -1
 
 # Live mic check on Windows and Linux
-var _fallback_bus_idx: int = -1
-var _fallback_capture: AudioEffectCapture = null
-var _fallback_player: AudioStreamPlayer = null
-var _prev_input_device: String = ""
 
 # Live state
 var _stage: Stage = Stage.SETUP
@@ -126,6 +126,7 @@ var _sub: Label
 var _wave: VoiceWave
 var _count: Label
 var _beep: AudioStreamPlayer
+var _playback: AudioStreamPlayer
 var _steps: VBoxContainer
 var _guide: VBoxContainer
 var _progress: Label
@@ -208,14 +209,15 @@ func _on_close_requested() -> void:
 
 func _stop_helpers() -> void:
 	_stop_meter()
-	_stop_fallback_meter()
 	_stop_playback()
 	_preflight_pid = _kill(_preflight_pid)
 	_test_pid = _kill(_test_pid)
 
 
 func _stop_playback() -> void:
-	_playback_pid = _kill(_playback_pid)
+	_playback.stop()
+	if _mic == "playback":
+		_mic = "heard"
 
 
 static func _kill(pid: int) -> int:
@@ -324,6 +326,8 @@ func _build_stage() -> Control:
 	_beep = AudioStreamPlayer.new()
 	_beep.stream = _make_beep()
 	add_child(_beep)
+	_playback = AudioStreamPlayer.new()
+	add_child(_playback)
 	_steps = _style.column(12)
 	_steps.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(_steps)
@@ -493,6 +497,8 @@ func _render() -> void:
 func _render_setup(name_of_mic: String) -> void:
 	var words: Array = MIC_WORDS[_mic]
 	var body := str(words[2])
+	if _mic == "blocked" and _os == "Windows":
+		body = "Turn on Let desktop apps access your microphone, then come back here."
 	_say(words[0], words[1], body % name_of_mic if "%s" in body else body)
 	_set_fix(words[3])
 	var blocked := _blocker()
@@ -507,7 +513,6 @@ func _render_setup(name_of_mic: String) -> void:
 	_buttons[1].tooltip_text = "A short recording, to make sure video, sound and your voice all work"
 	_set_button(2)
 	_hint.text = str(_cfg.get("controls_hint", ""))
-	_test_btn.visible = OS.get_name() == "macOS"
 	_test_btn.disabled = _mic in ["scanning", "off", "none", "helper", "blocked", "asking"] or _devices.is_empty()
 	_test_btn.words = "Cancel" if testing else "Hear yourself"
 	_test_btn.glyph = _style.icon("stop" if testing else "listen")
@@ -576,7 +581,7 @@ func _render_steps() -> void:
 
 func _has(id: String) -> bool:
 	match id:
-		"python": return not _python.is_empty() and (_os != "macOS" or not _mac_mic_bin.is_empty())
+		"python": return not _python.is_empty() and (_os != "macOS" or not _mic_tool.is_empty())
 		"ffmpeg": return bool(_preflight.get("ffmpeg", false))
 	return _has_transcriber()
 
@@ -769,6 +774,8 @@ func _hide_buttons() -> void:
 
 
 func _set_fix(id: String) -> void:
+	if id in ["privacy", "sound"] and not SETTINGS_PAGES.has(_os):
+		id = "again"
 	_fix_id = id
 	_fix_btn.visible = not id.is_empty()
 	_fix_btn.words = str({
@@ -782,13 +789,8 @@ func _run_fix(id: String) -> void:
 	match id:
 		"again":
 			_refresh_preflight_and_meter()
-		"privacy":
-			OS.shell_open(PRIVACY_URL)
-		"sound":
-			if OS.get_name() == "macOS":
-				OS.shell_open(SOUND_URL)
-			else:
-				_refresh_preflight_and_meter()
+		"privacy", "sound":
+			OS.shell_open(SETTINGS_PAGES[_os][id])
 		"guide":
 			_set_stage(Stage.GUIDE)
 
@@ -872,7 +874,7 @@ func _has_transcriber() -> bool:
 
 func _apply_preflight_result(data: Dictionary) -> void:
 	_preflight = data
-	_mac_mic_bin = str(data.get("macMicBin", ""))
+	_mic_tool = str(data.get("micTool", ""))
 	if _python.is_empty():
 		_preflight["ffmpeg"] = SetupGuide.has_ffmpeg()
 	if not _missing().is_empty() and _stage in [Stage.SETUP, Stage.GUARD]:
@@ -910,16 +912,12 @@ func _apply_preflight_result(data: Dictionary) -> void:
 func _populate_mic_devices() -> void:
 	_devices.clear()
 	_device_option.clear()
-	if OS.get_name() == "macOS":
-		var report: Variant = _preflight.get("mic")
-		var found: Variant = (report as Dictionary).get("devices") if report is Dictionary else null
-		if found is Array:
-			for d: Variant in found:
-				if d is Dictionary:
-					_devices.append(d)
-	else:
-		for n: String in AudioServer.get_input_device_list():
-			_devices.append({"uid": n, "name": n})
+	var report: Variant = _preflight.get("mic")
+	var found: Variant = (report as Dictionary).get("devices") if report is Dictionary else null
+	if found is Array:
+		for d: Variant in found:
+			if d is Dictionary:
+				_devices.append(d)
 
 	var saved := str(_prefs.get("mic_device_uid", ""))
 	var chosen := -1
@@ -970,7 +968,6 @@ func _on_device_selected(_idx: int) -> void:
 		_start_meter()
 	else:
 		_stop_meter()
-		_stop_fallback_meter()
 		_wave.live = false
 		_wave.clear()
 		_mic = "off"
@@ -997,7 +994,6 @@ func _update_game_audio_check() -> void:
 
 func _start_meter() -> void:
 	_stop_meter()
-	_stop_fallback_meter()
 	_heard_voice = false
 	_hold_mic_until_ms = 0
 	_meter_started_ms = Time.get_ticks_msec()
@@ -1006,10 +1002,7 @@ func _start_meter() -> void:
 	if _devices.is_empty():
 		_set_mic("none")
 		return
-	if OS.get_name() != "macOS":
-		_start_fallback_meter()
-		return
-	if _mac_mic_bin.is_empty() or not FileAccess.file_exists(_mac_mic_bin):
+	if _mic_tool.is_empty() or not FileAccess.file_exists(_mic_tool):
 		_set_mic("helper")
 		return
 	var cache := PlaytestConfig.cache_dir()
@@ -1021,7 +1014,10 @@ func _start_meter() -> void:
 	var uid := _selected_device_uid()
 	if not uid.is_empty():
 		args.append_array(["--device", uid])
-	_meter_pid = OS.create_process(_mac_mic_bin, args)
+	if _mic_tool.ends_with(".py"):
+		_meter_pid = OS.create_process(_python, ["-X", "utf8", _mic_tool] + args)
+	else:
+		_meter_pid = OS.create_process(_mic_tool, args)
 	_wave.live = _meter_pid > 0
 	_set_mic("listening" if _meter_pid > 0 else "error")
 
@@ -1036,53 +1032,12 @@ func _stop_meter() -> void:
 	_meter_pid = _kill(_meter_pid)
 
 
-func _start_fallback_meter() -> void:
-	if not bool(ProjectSettings.get_setting("audio/driver/enable_input", false)):
-		_heard_voice = true  # Nothing to listen with here, so don't question it at the start button.
-		_set_mic("no_preview")
-		return
-	_prev_input_device = AudioServer.input_device
-	var uid := _selected_device_uid()
-	if not uid.is_empty():
-		AudioServer.input_device = uid
-	_fallback_bus_idx = AudioServer.bus_count
-	AudioServer.add_bus(_fallback_bus_idx)
-	AudioServer.set_bus_name(_fallback_bus_idx, "PlaytestStudioMicPreview")
-	# The capture effect goes on before the mute, because bus effects run before the fader.
-	_fallback_capture = AudioEffectCapture.new()
-	_fallback_capture.buffer_length = 0.25
-	AudioServer.add_bus_effect(_fallback_bus_idx, _fallback_capture)
-	AudioServer.set_bus_mute(_fallback_bus_idx, true)
-	_fallback_player = AudioStreamPlayer.new()
-	_fallback_player.stream = AudioStreamMicrophone.new()
-	_fallback_player.bus = "PlaytestStudioMicPreview"
-	add_child(_fallback_player)
-	_fallback_player.play()
-	_wave.live = true
-	_set_mic("listening")
-
-
-func _stop_fallback_meter() -> void:
-	if is_instance_valid(_fallback_player):
-		_fallback_player.stop()
-		_fallback_player.queue_free()
-		_fallback_player = null
-	_fallback_capture = null
-	if _fallback_bus_idx >= 0 and _fallback_bus_idx < AudioServer.bus_count:
-		if AudioServer.get_bus_name(_fallback_bus_idx) == "PlaytestStudioMicPreview":
-			AudioServer.remove_bus(_fallback_bus_idx)
-	_fallback_bus_idx = -1
-	if not _prev_input_device.is_empty():
-		AudioServer.input_device = _prev_input_device
-		_prev_input_device = ""
-
-
 func _on_test_mic_pressed() -> void:
 	if _test_pid > 0:
 		_test_pid = _kill(_test_pid)  # Cancel. The mic turns itself off when the test goes away.
 		_start_meter()
 		return
-	if OS.get_name() != "macOS" or _mac_mic_bin.is_empty() or _runner_pid > 0:
+	if _mic_tool.is_empty() or _runner_pid > 0:
 		return
 	_stage = Stage.SETUP
 	_stop_meter()
@@ -1092,7 +1047,6 @@ func _on_test_mic_pressed() -> void:
 		DirAccess.remove_absolute(old)
 	var args := [
 		"-X", "utf8", _runner_script_path(), "--mic-test",
-		"--mac-mic-bin", _mac_mic_bin,
 		"--out-wav", _test_folder + ".wav",
 		"--out-json", _test_folder + ".json",
 		"--seconds", str(TALK_SECONDS),
@@ -1140,6 +1094,16 @@ static func _make_beep() -> AudioStreamWAV:
 	return beep
 
 
+## run_session.py wrote it, so it's always 16-bit mono with a plain 44-byte header.
+func _load_test() -> AudioStreamWAV:
+	var bytes := FileAccess.get_file_as_bytes(_test_folder + ".wav")
+	var sound := AudioStreamWAV.new()
+	sound.format = AudioStreamWAV.FORMAT_16_BITS
+	sound.mix_rate = bytes.decode_u32(24)
+	sound.data = bytes.slice(44)
+	return sound
+
+
 func _poll_mic_test() -> void:
 	if _test_pid > 0 and OS.is_process_running(_test_pid):
 		if _mic == "counting":
@@ -1154,7 +1118,8 @@ func _poll_mic_test() -> void:
 		if bool(result.get("ok", false)):
 			outcome = "playback" if float(result.get("peakDb", -96.0)) > VOICE_HEARD_DB else "test_silent"
 		if outcome == "playback":
-			_playback_pid = OS.create_process("/usr/bin/afplay", [_test_folder + ".wav"])
+			_playback.stream = _load_test()
+			_playback.play()
 			_heard_voice = true
 			_set_mic("playback")
 			return
@@ -1162,8 +1127,7 @@ func _poll_mic_test() -> void:
 		# Long enough to read before the live check speaks up again.
 		_hold_mic_until_ms = Time.get_ticks_msec() + 6000
 		_set_mic(outcome)
-	elif _playback_pid > 0 and not OS.is_process_running(_playback_pid):
-		_playback_pid = -1
+	elif _mic == "playback" and not _playback.playing:
 		if _runner_pid <= 0:
 			_start_meter()
 			_heard_voice = true
@@ -1171,7 +1135,7 @@ func _poll_mic_test() -> void:
 
 
 func _poll_meter() -> void:
-	if not _mic_enabled() or _test_pid > 0 or _playback_pid > 0:
+	if not _mic_enabled() or _test_pid > 0 or _playback.playing:
 		return
 	if _runner_pid > 0:
 		# The recorder reports on the mic it is really recording.
@@ -1179,19 +1143,6 @@ func _poll_meter() -> void:
 			_apply_meter_snapshot(SessionStore.read_json(_session_folder.path_join("mic-live.json")))
 	elif _meter_pid > 0:
 		_apply_meter_snapshot(SessionStore.read_json(_meter_status_path))
-	elif _fallback_capture != null:
-		var count := _fallback_capture.get_frames_available()
-		if count <= 0:
-			return
-		var top := 0.0
-		for v: Vector2 in _fallback_capture.get_buffer(count):
-			top = maxf(top, maxf(absf(v.x), absf(v.y)))
-		var peak := maxf(-96.0, linear_to_db(top)) if top > 1e-6 else -96.0
-		_wave.feed(peak)
-		_wave.tooltip_text = "Loudest now: %d dB" % roundi(peak)
-		if peak > VOICE_HEARD_DB:
-			_heard_voice = true
-		_after_listening("heard" if _heard_voice else "listening")
 
 
 func _apply_meter_snapshot(snap: Dictionary) -> void:
@@ -1211,6 +1162,7 @@ func _apply_meter_snapshot(snap: Dictionary) -> void:
 		"not-determined": state = "asking"
 		"no-device": state = "none"
 		"error": state = "error"
+		"starting": state = "listening"
 		_:
 			var built_in := str(snap.get("transport", "")) == "built-in"
 			var quiet_now := float(snap.get("recentPeakDb", peak)) <= SILENCE_FLOOR_DB
@@ -1256,7 +1208,6 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 	if _runner_pid > 0:
 		return
 	_stop_meter()
-	_stop_fallback_meter()
 	var out_root := _out_root()
 	var stamp := Time.get_datetime_string_from_system().replace("-", "").replace(":", "").replace("T", "-")
 	var session := "%s-%d-%d" % [stamp, OS.get_process_id(), Time.get_ticks_usec()]
@@ -1287,7 +1238,7 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 	if not main_scene.is_empty():
 		args.append_array(["--main-scene", main_scene])
 	var uid := _selected_device_uid()
-	if with_mic and not uid.is_empty() and (OS.get_name() == "macOS" or uid != "Default"):
+	if with_mic and not uid.is_empty():
 		args.append_array(["--mic-device", uid])
 	var wm := str(_cfg.get("whisper_model", ""))
 	if not wm.is_empty():

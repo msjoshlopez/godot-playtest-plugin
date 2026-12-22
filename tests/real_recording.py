@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Records a tiny game for real with run_session.py and checks the video, sound, report and transcript.
 
-Usage: python3 real_recording.py <godot> <speech.wav> [--mic]
-speech.wav should say "I jumped over the red spikes". With --mic it has to be playing into the default microphone.
-Without it, the wav is only sent to the speech tool.
+Usage: python3 real_recording.py <godot> <speech.wav> [play command...]
+speech.wav should say "I jumped over the red spikes". The play command plays a wav into the microphone.
+Without one, nothing is recorded from the microphone and the wav is only sent to the speech tool.
 """
 import json
 import subprocess
 import sys
 import shutil
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
+
+from real_mic import Talking
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "addons/godot_playtest"
@@ -50,7 +53,8 @@ def said(path):
 
 
 def main():
-    godot, speech, mic = sys.argv[1], Path(sys.argv[2]), "--mic" in sys.argv
+    godot, speech, play = sys.argv[1], Path(sys.argv[2]).resolve(), sys.argv[3:]
+    mic = bool(play)
     tmp = Path(tempfile.mkdtemp(prefix="playtest real "))  # The space is on purpose.
     proj = tmp / "Game"
     shutil.copytree(ADDON, proj / "addons/godot_playtest")
@@ -62,12 +66,13 @@ def main():
     subprocess.run([godot, "--headless", "--path", str(proj), "--import"], capture_output=True, timeout=120)
     name = "20261222-120000-1-1"
     out = proj / "playtests" / name
-    r = subprocess.run([
-        sys.executable, "-X", "utf8", str(proj / "addons/godot_playtest/tools/run_session.py"),
-        "--project-root", str(proj), "--output-dir", str(out.parent), "--session", name, "--godot", godot,
-        "--user-dir", str(tmp / "user"), "--mode", "quick", "--quick-seconds", "10",
-        "--mic", "on" if mic else "off", "--main-scene", "res://main.tscn", "--language", "en",
-    ], capture_output=True, text=True, encoding="utf-8", timeout=300)
+    with Talking(play, speech) if mic else nullcontext():
+        r = subprocess.run([
+            sys.executable, "-X", "utf8", str(proj / "addons/godot_playtest/tools/run_session.py"),
+            "--project-root", str(proj), "--output-dir", str(out.parent), "--session", name, "--godot", godot,
+            "--user-dir", str(tmp / "user"), "--mode", "quick", "--quick-seconds", "10",
+            "--mic", "on" if mic else "off", "--main-scene", "res://main.tscn", "--language", "en",
+        ], capture_output=True, text=True, encoding="utf-8", timeout=300)
     print((r.stdout + r.stderr)[-800:])
     status = json.loads((out / "status.json").read_text(encoding="utf-8"))
     print("status:", status.get("message"), "| issues:", (out / "checks.txt").read_text() if (out / "checks.txt").exists() else "none")
@@ -75,6 +80,8 @@ def main():
     check((out / "screen.mp4").is_file() and status.get("seconds", 0) > 9, f"it made a video, {status.get('seconds')} s")
     check(status.get("gameDb", -99) > -40, f"with the game's sound, {status.get('gameDb')} dB")
     check((out / "report.md").is_file(), "and a report")
+    if mic:
+        check(status.get("micDb") is not None and status["micDb"] > -40 and (status.get("micShortByMs") or 0) <= 150, f"and the microphone all the way through, {status.get('micDb')} dB")
     if mic:
         check((out / "transcript.json").is_file() and "jump" in said(out / "transcript.json"), "and a transcript of the microphone")
     if r.returncode or not (out / "screen.mp4").is_file():

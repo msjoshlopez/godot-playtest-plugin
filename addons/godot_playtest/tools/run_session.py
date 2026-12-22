@@ -31,24 +31,17 @@ except ImportError:
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import transcribe as _transcribe  # noqa: E402
+from any_mic import write_json  # noqa: E402
 
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
 
 FF = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
 MIC_RATE = 16000
-MIC_CLOCK = f"asetpts=PTS-STARTPTS,aresample={MIC_RATE}:async=1:min_hard_comp=0.005:first_pts=0"
 
 
 def now_ms():
     return time.time_ns() // 1_000_000
-
-
-def write_json(path, data):
-    path = Path(path)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(path)
 
 
 def status(out, message, **details):
@@ -99,6 +92,15 @@ def ensure_mac_mic_bin(log=None):
     return str(target)
 
 
+def mic_tool(log=None):
+    """The program that listens to the microphone. mac_mic on a Mac, any_mic.py everywhere else. They work the same."""
+    return ensure_mac_mic_bin(log) or str(HERE / "any_mic.py")
+
+
+def mic_command(tool, *args):
+    return ([sys.executable, "-X", "utf8", tool] if tool.endswith(".py") else [tool]) + [str(a) for a in args]
+
+
 def run_preflight(args):
     out_dir = Path(args.output_dir)
     check_path = out_dir if out_dir.exists() else Path(args.project_root)
@@ -113,19 +115,18 @@ def run_preflight(args):
     # Some builds leave out the H.264 encoder, which would only show up after a whole recording.
     makes_video = ff and "libx264" in sp.run(FF[:1] + ["-hide_banner", "-encoders"], capture_output=True, text=True).stdout
 
-    mac_bin = ensure_mac_mic_bin() if IS_MAC else ""
+    tool = ensure_mac_mic_bin() if IS_MAC else mic_tool()
     mic_report = {}
-    if mac_bin:
-        r = sp.run([mac_bin, "devices"], capture_output=True, text=True)
-        if r.returncode == 0 and r.stdout.strip():
-            try:
-                mic_report = json.loads(r.stdout)
-            except json.JSONDecodeError:
-                mic_report = {}
+    if tool and (IS_MAC or ff):
+        r = sp.run(mic_command(tool, "devices"), capture_output=True, encoding="utf-8")
+        try:
+            mic_report = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            pass
 
     payload = {
         "platform": platform.system(),
-        "macMicBin": mac_bin,
+        "micTool": tool,
         "ffmpeg": ff and fp and makes_video,
         "transcriber": _transcribe.find_engine(args.whisper_model or None, args.project_root),
         "diskFreeGb": free_gb,
@@ -149,16 +150,13 @@ def run_mic_test(args):
         write_json(out_json, {"ok": False, "error": why})
         return 1
 
-    mac_bin = args.mac_mic_bin or ensure_mac_mic_bin()
-    if not mac_bin or not Path(mac_bin).is_file():
-        return fail("mac_mic helper binary is unavailable.")
     work = Path(args.out_wav).with_suffix("")
     work.mkdir(parents=True, exist_ok=True)
     for old in ("voice-start", "go", "mic-live.json", "voice.wav"):
         (work / old).unlink(missing_ok=True)
     pending = work / "pending"
     pending.touch()
-    cmd = [mac_bin, "record", "--dir", str(work), "--owner", str(os.getpid()), "--live-every", "0.05"]
+    cmd = mic_command(args.mic_tool or mic_tool(), "record", "--dir", work, "--owner", os.getpid(), "--live-every", "0.05")
     if args.device:
         cmd += ["--device", args.device]
     proc = sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
@@ -224,10 +222,9 @@ def run_pre_check(script_path, out, when):
         return sp.run([sys.executable, str(p)], stdout=receipt).returncode == 0
 
 
-def stop_mic(mic, native=False):
+def stop_mic(mic):
+    """It finishes the file and quits by itself once "pending" is gone."""
     if mic and mic.poll() is None:
-        if not native:
-            mic.terminate()
         try:
             mic.wait(timeout=4)
         except sp.TimeoutExpired:
@@ -235,11 +232,8 @@ def stop_mic(mic, native=False):
             mic.wait()
 
 
-def start_mac_mic(out, device_uid, log):
-    mac_bin = ensure_mac_mic_bin(log)
-    if not mac_bin:
-        return None, None
-    cmd = [mac_bin, "record", "--dir", str(out), "--owner", str(os.getpid())]
+def start_mic(out, device_uid, log):
+    cmd = mic_command(mic_tool(log), "record", "--dir", out, "--owner", os.getpid())
     if device_uid:
         cmd += ["--device", device_uid]
     proc = sp.Popen(cmd, stdout=log, stderr=log)
@@ -249,74 +243,25 @@ def start_mac_mic(out, device_uid, log):
         while proc.poll() is None:
             if (out / "stop").exists():
                 raise RuntimeError("Recording cancelled.")
-            if ready.is_file():
-                text = ready.read_text(encoding="utf-8").strip()
-                if text:
-                    return proc, int(text)
+            text = ready.read_text(encoding="utf-8").strip() if ready.is_file() else ""
+            if text:
+                return proc, int(text)
             if time.monotonic() >= deadline:
                 raise RuntimeError("Microphone did not start. Check microphone access or turn it off.")
             time.sleep(0.025)
         if proc.returncode == 3:
-            raise RuntimeError("Allow microphone access in Mac Privacy & Security -> Microphone, or turn the mic off.")
-        print(f"mac_mic exited with code {proc.returncode}; falling back to FFmpeg.", file=log)
-        return None, None
+            raise RuntimeError("Allow the microphone in your computer's privacy settings, or turn the mic off.")
+        raise RuntimeError("The microphone didn't start. Choose another one, or turn the mic off.")
     except BaseException:
-        stop_mic(proc, native=False)
+        if proc.poll() is None:
+            proc.terminate()
+        stop_mic(proc)
         raise
-
-
-def _discover_windows_dshow_mic():
-    """Find the first DirectShow audio input device name on Windows via ffmpeg."""
-    r = sp.run(
-        ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
-        capture_output=True,
-        text=True,
-    )
-    for line in (r.stderr or "").splitlines():
-        if "(audio)" in line:
-            m = re.search(r'"([^"]+)"', line)
-            if m:
-                return m.group(1)
-    return ""
-
-
-def start_ffmpeg_mic(out, device_uid, max_seconds, log):
-    raw = out / "voice.pcm"
-    clean_uid = "" if device_uid in ("", "Default") else device_uid
-    if IS_MAC:
-        inp = ["-f", "avfoundation", "-i", "none:default"]
-    elif IS_WIN:
-        dev_name = clean_uid or _discover_windows_dshow_mic()
-        if not dev_name:
-            raise RuntimeError("No Windows DirectShow microphone found. Select a specific mic or turn mic recording off.")
-        inp = ["-f", "dshow", "-i", f"audio={dev_name}"]
-    else:
-        dev = clean_uid or "default"
-        inp = ["-f", "pulse", "-i", dev]
-    cmd = (
-        FF + ["-thread_queue_size", "512"] + inp
-        + ["-t", str(max_seconds + 100), "-ac", "1", "-af", MIC_CLOCK, "-flush_packets", "1", "-f", "s16le", str(raw)]
-    )
-    proc = sp.Popen(cmd, stdout=log, stderr=log)
-    stop = out / "stop"
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline and proc.poll() is None:
-        if stop.exists():
-            stop_mic(proc, native=False)
-            raise RuntimeError("Recording cancelled.")
-        if raw.exists() and raw.stat().st_size > 0:
-            mic_start = now_ms() - round(raw.stat().st_size * 500 / MIC_RATE)
-            return proc, mic_start
-        time.sleep(0.025)
-    stop_mic(proc, native=False)
-    raise RuntimeError("Could not capture microphone audio. Check OS microphone permissions or turn the mic off.")
 
 
 def capture(out, args, log):
     mic = None
     mic_start = None
-    backend = None
-    native = False
     voice = args.mic == "on"
     quick = args.mode == "quick"
     limit_s = args.quick_seconds if quick else args.max_seconds
@@ -324,14 +269,7 @@ def capture(out, args, log):
     try:
         if voice:
             status(out, "Opening microphone. Allow OS permission if prompted...", phase="microphone")
-            if IS_MAC:
-                mic, mic_start = start_mac_mic(out, args.mic_device, log)
-                if mic is not None:
-                    native = True
-                    backend = "mac_mic"
-            if mic is None:
-                mic, mic_start = start_ffmpeg_mic(out, args.mic_device, limit_s, log)
-                backend = "ffmpeg"
+            mic, mic_start = start_mic(out, args.mic_device, log)
         if stop.exists():
             raise RuntimeError("Recording cancelled.")
 
@@ -390,13 +328,12 @@ def capture(out, args, log):
             "gameExit": code,
             "micStartUnixMs": mic_start,
             "micEndedEarly": bool(mic and mic.poll() is not None),
-            "micBackend": backend,
             "micDeviceUid": args.mic_device or "",
             "micDeviceName": mic_dev_name,
         }
     finally:
         (out / "pending").unlink(missing_ok=True)
-        stop_mic(mic, native)
+        stop_mic(mic)
         run_pre_check(args.pre_check_script, out, "after")
 
 
@@ -451,7 +388,7 @@ def encode(out, meta, log):
 
     meta["micShortByMs"] = None
     if meta["micStartUnixMs"] is not None:
-        if meta.get("micBackend") in ("mac_mic", "AVAudioRecorder") and (out / "voice.wav").is_file():
+        if (out / "voice.wav").is_file():
             run(["-i", out / "voice.wav", "-ac", "1", "-ar", str(MIC_RATE), "-f", "s16le", raw])
         trim = max(0.0, (meta["videoStartUnixMs"] - meta["micStartUnixMs"]) / 1000.0)
         available = max(0.0, raw.stat().st_size / (2 * MIC_RATE) - trim) if raw.exists() else 0.0
@@ -643,7 +580,7 @@ def build_parser():
     p.add_argument("--pre-check-script", default="")
     p.add_argument("--game-events-subdir", default="playtests")
     # --mic-test options
-    p.add_argument("--mac-mic-bin", default="")
+    p.add_argument("--mic-tool", default="")
     p.add_argument("--out-wav", default="")
     p.add_argument("--out-json", default="")
     p.add_argument("--seconds", type=float, default=3.0)

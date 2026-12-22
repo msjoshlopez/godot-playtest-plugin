@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Checks a real (or virtual) microphone from end to end: the live check, timing, and Hear yourself.
+
+Usage: python3 real_mic.py <play command...>     The command plays the wav file added to its end into the microphone.
+"""
+import array
+import json
+import math
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1] / "addons/godot_playtest/tools"
+MIC = [sys.executable, "-X", "utf8", str(TOOLS / "any_mic.py")]
+bad = 0
+
+
+def check(ok, label):
+    global bad
+    bad += not ok
+    print("PASS:" if ok else "FAIL:", label, flush=True)
+
+
+def until(test, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if test():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def read(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def ffmpegs():
+    cmd = ["tasklist", "/FI", "IMAGENAME eq ffmpeg.exe"] if os.name == "nt" else ["pgrep", "-x", "ffmpeg"]
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.lower().count("ffmpeg.exe" if os.name == "nt" else "\n")
+
+
+class Talking:
+    """Someone saying the same thing over and over, until the block ends."""
+
+    def __init__(self, play, wav):
+        self.cmd = play + [str(wav)]
+        self.quiet = threading.Event()
+
+    def __enter__(self):
+        def talk():
+            while not self.quiet.is_set():
+                subprocess.run(self.cmd)
+                self.quiet.wait(0.6)
+        self.thread = threading.Thread(target=talk)
+        self.thread.start()
+
+    def __exit__(self, *_):
+        self.quiet.set()
+        self.thread.join()
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="playtest mic "))
+    tone = tmp / "tone.wav"
+    with wave.open(str(tone), "wb") as w:
+        w.setparams((2, 2, 48000, 0, "NONE", None))
+        w.writeframes(b"".join(struct.pack("<hh", *[int(12000 * math.sin(i * 0.06))] * 2) for i in range(48000)))
+    play = sys.argv[1:] + [str(tone)]
+
+    found = json.loads(subprocess.run(MIC + ["devices"], capture_output=True, encoding="utf-8").stdout)
+    print(json.dumps(found, indent=1, ensure_ascii=False))
+    check(bool(found["devices"]), "it finds a microphone")
+    if not found["devices"]:
+        return 1
+    device = ["--device", next((d["uid"] for d in found["devices"] if "CABLE" in d["name"]), found["devices"][0]["uid"])]
+
+    status, stop = tmp / "meter.json", tmp / "meter.stop"
+    meter = subprocess.Popen(MIC + ["meter", "--status", str(status), "--stop", str(stop), "--owner", str(os.getpid())] + device)
+    began = time.monotonic()
+    check(until(lambda: read(status).get("lastBufferMs", 0) > 0, 15), f"the live check hears something after {time.monotonic() - began:.1f} s")
+    quiet = read(status)
+    subprocess.run(play)
+    snap = read(status)
+    check(not quiet.get("heardSignal") and snap.get("heardSignal"), f"quiet, then heard: {quiet.get('maxPeakDb')} dB, {snap.get('maxPeakDb')} dB")
+    stop.touch()
+    check(until(lambda: meter.poll() is not None, 2) and ffmpegs() == 0, "it lets go of the microphone when asked")
+
+    meter = subprocess.Popen(MIC + ["meter", "--status", str(status), "--stop", str(tmp / "never"), "--owner", str(os.getpid())] + device)
+    until(lambda: ffmpegs() > 0 and read(status).get("lastBufferMs", 0) > 0, 15)
+    time.sleep(0.5)
+    meter.kill()
+    check(until(lambda: ffmpegs() == 0, 4), "and when it's killed")
+
+    late = []
+    for i in range(3):
+        folder = tmp / f"take{i}"
+        folder.mkdir()
+        (folder / "pending").touch()
+        rec = subprocess.Popen(MIC + ["record", "--dir", str(folder), "--owner", str(os.getpid())] + device)
+        ready = until(lambda: (folder / "voice-start").is_file(), 15)
+        time.sleep(0.7)
+        said = time.time_ns() // 1_000_000
+        subprocess.run(play)
+        ended = time.time_ns() // 1_000_000
+        time.sleep(0.5)
+        (folder / "pending").unlink()
+        rec.wait(timeout=6)
+        if not ready:
+            break
+        with wave.open(str(folder / "voice.wav"), "rb") as w:
+            sound = array.array("h", w.readframes(w.getnframes()))
+        first = next((n for n, v in enumerate(sound) if abs(v) > 1500), None)
+        length = len(sound) / 16000
+        start = int((folder / "voice-start").read_text())
+        check(first is not None and abs(length - (ended + 500 - start) / 1000) < 0.4, f"the recording has the right length, {length:.2f} s")
+        if first is not None:
+            late.append(round(start + first / 16 - said))
+    # Starting the player takes a while too, so this is an upper limit on how late the microphone is.
+    check(len(late) == 3 and min(late) > -20 and min(late) < 350, f"a sound shows up when it was made (ms after pressing play: {late})")
+
+    wav = tmp / "hear.wav"
+    test = subprocess.Popen([sys.executable, "-X", "utf8", str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mic-tool", MIC[-1],
+                             "--out-wav", str(wav), "--out-json", str(tmp / "hear.json"), "--seconds", "1.5"] + device)
+    until(lambda: (tmp / "hear/voice-start").is_file(), 15)
+    (tmp / "hear/go").write_text(str(time.time_ns() // 1_000_000))
+    subprocess.run(play)
+    test.wait(timeout=10)
+    result = read(tmp / "hear.json")
+    check(result.get("ok") and result.get("seconds") == 1.5 and result.get("peakDb", -96) > -30, f"Hear yourself records it: {result}")
+    print(f"Real mic: {bad} problem(s)")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -63,9 +63,19 @@ func _run() -> void:
 	if w._stage == w.Stage.GUIDE:
 		w._buttons[0].pressed.emit()
 	_check(await _until(func() -> bool: return w._stage == w.Stage.SETUP and idle.call(), 30), "then it's ready for a recording")
-	await get_tree().create_timer(3.0).timeout
-	await _picture(w, "5-record")
-	print("microphone: ", w._mic, ", devices: ", AudioServer.get_input_device_list())
+	if OS.get_environment("WINDOW_CHECK_TALK") != "":
+		_check(await _until(func() -> bool: return w._mic == "heard", 15), "it hears someone talking (%s)" % w._mic)
+		await _picture(w, "5-record")
+		w._test_btn.pressed.emit()
+		_check(await _until(func() -> bool: return w._mic == "counting", 2), "Hear yourself counts down")
+		_check(await _until(func() -> bool: return w._mic == "testing", 12), "then records")
+		await _picture(w, "6-talk-now")
+		_check(await _until(func() -> bool: return w._mic == "playback", 8), "and plays it back (%s)" % w._mic)
+		_check(await _until(func() -> bool: return w._mic == "heard", 8), "then it's ready again")
+	else:
+		await get_tree().create_timer(3.0).timeout
+		await _picture(w, "5-record")
+	print("microphone: ", w._mic, ", devices: ", w._devices)
 	print("Real window: %d problem(s)" % _bad)
 	w._on_close_requested()
 	get_tree().quit(1 if _bad else 0)
