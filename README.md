@@ -26,7 +26,7 @@ Built so you never again finish a 20-minute playtest only to discover your micro
 2. In Godot: **Project -> Project Settings -> Plugins**, enable **Playtest Studio**.
 3. Make sure `ffmpeg` is installed (`brew install ffmpeg` on macOS).
 4. Optional for local voice transcripts: install `whisper-cpp` (`brew install whisper-cpp`) and save a `ggml-*.bin` model (such as `ggml-large-v3-turbo.bin`) in `~/.cache/godot-playtest/models/` or point `whisper_model` at it in `res://playtest.cfg`.
-5. Click **Playtest** in the Godot Editor top toolbar, talk until it says **Ready to record**, and click **Start playtest** (or **20-second check**).
+5. Click **Playtest** in the Godot Editor top toolbar, talk until it says **Ready to record**, and click **Start playtest** (or **45-second check**).
 
 ## Optional `res://playtest.cfg`
 
@@ -39,7 +39,7 @@ output_dir = "res://playtests"
 fps = 30
 width = 1280
 height = 720
-quick_seconds = 20
+quick_seconds = 45
 whisper_model = "res://tools/playtest/models/ggml-large-v3-turbo.bin"
 pre_check_script = "res://tools/check_native_test_processes.py"
 controls_hint = "Talk and play as usual. Press F8 to mark a moment. Press F9 to finish."

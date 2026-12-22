@@ -17,7 +17,7 @@ static func load_project_config() -> Dictionary:
 		"fps": 30,
 		"width": 1280,
 		"height": 720,
-		"quick_seconds": 20,
+		"quick_seconds": 45,
 		"max_seconds": 3600,
 		"whisper_model": "",
 		"pre_check_script": "",

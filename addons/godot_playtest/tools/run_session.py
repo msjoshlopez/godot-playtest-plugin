@@ -642,7 +642,7 @@ def build_parser():
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--width", type=int, default=1280)
     p.add_argument("--height", type=int, default=720)
-    p.add_argument("--quick-seconds", type=int, default=20)
+    p.add_argument("--quick-seconds", type=int, default=45)
     p.add_argument("--max-seconds", type=int, default=3600)
     p.add_argument("--whisper-model", default="")
     p.add_argument("--pre-check-script", default="")

@@ -484,7 +484,7 @@ func _render_setup(name_of_mic: String) -> void:
 	var busy := testing or _mic == "scanning"
 	# One loud button at a time: while something needs fixing, that's the fix.
 	_set_button(0, "Start playtest", "RecordButton" if _fix_id.is_empty() else "BigButton", "record", _request_start.bind("full"), busy or not blocked.is_empty())
-	_set_button(1, "%d-second check" % int(_cfg.get("quick_seconds", 20)), "BigButton", "", _request_start.bind("quick"), busy or not blocked.is_empty())
+	_set_button(1, "%d-second check" % int(_cfg.get("quick_seconds", 45)), "BigButton", "", _request_start.bind("quick"), busy or not blocked.is_empty())
 	_buttons[1].tooltip_text = "A short recording, to make sure video, sound and your voice all work"
 	_set_button(2)
 	_hint.text = str(_cfg.get("controls_hint", ""))
@@ -1116,7 +1116,7 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 		"--fps", str(int(_cfg.get("fps", 30))),
 		"--width", str(int(_cfg.get("width", 1280))),
 		"--height", str(int(_cfg.get("height", 720))),
-		"--quick-seconds", str(int(_cfg.get("quick_seconds", 20))),
+		"--quick-seconds", str(int(_cfg.get("quick_seconds", 45))),
 		"--max-seconds", str(int(_cfg.get("max_seconds", 3600))),
 		"--game-events-subdir", str(_cfg.get("game_events_subdir", "playtests")),
 	]
@@ -1183,7 +1183,7 @@ func _update_clock() -> void:
 	var second := _seconds_recorded()
 	if second != _shown_second:
 		_shown_second = second
-		_clock.text = SessionStore.clock_text(int(_cfg.get("quick_seconds", 20)) - second if _mode == "quick" else second)
+		_clock.text = SessionStore.clock_text(int(_cfg.get("quick_seconds", 45)) - second if _mode == "quick" else second)
 
 
 func _poll_session() -> void:
