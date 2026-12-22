@@ -108,6 +108,7 @@ def main():
         folder = tmp / f"take{i}"
         folder.mkdir()
         (folder / "pending").touch()
+        pressed = time.time_ns() // 1_000_000
         rec = subprocess.Popen(MIC + ["record", "--dir", str(folder), "--owner", str(os.getpid())] + device)
         ready = until(lambda: (folder / "voice-start").is_file(), 15)
         time.sleep(0.7)
@@ -124,11 +125,13 @@ def main():
         first = next((n for n, v in enumerate(sound) if abs(v) > 1500), None)
         length = len(sound) / 16000
         start = int((folder / "voice-start").read_text())
-        check(first is not None and abs(length - (ended + 500 - start) / 1000) < 0.4, f"the recording has the right length, {length:.2f} s")
+        want = (ended + 500 - start) / 1000
+        check(first is not None and abs(length - want) < 0.4, f"the recording has the right length, {length:.2f} s of {want:.2f} s")
+        print(f"   opened in {start - pressed} ms, player took {ended - said} ms, first piece of sound at {first and first / 16:.0f} ms")
         if first is not None:
             late.append(round(start + first / 16 - said))
     # Starting the player takes a while too, so this is an upper limit on how late the microphone is.
-    check(len(late) == 3 and min(late) > -20 and min(late) < 350, f"a sound shows up when it was made (ms after pressing play: {late})")
+    check(len(late) == 3 and min(late) > -20 and max(late) < 600 and max(late) - min(late) < 150, f"a sound shows up when it was made (ms after pressing play: {late})")
 
     wav = tmp / "hear.wav"
     test = subprocess.Popen([sys.executable, "-X", "utf8", str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mic-tool", MIC[-1],

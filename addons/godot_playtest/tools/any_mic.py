@@ -154,7 +154,7 @@ class Mic:
         # If this script is killed, the pipe closes and ffmpeg stops too.
         self.proc = subprocess.Popen(
             ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-probesize", "32", "-analyzeduration", "0",
-             "-thread_queue_size", "512", "-f", system] + source
+             "-f", system] + source
             + ["-ac", "1", "-af", CLOCK, "-flush_packets", "1", "-f", "s16le", "pipe:1"],
             stdout=subprocess.PIPE, stderr=None if wav_path else subprocess.DEVNULL)
         self.reader = threading.Thread(target=self.read, daemon=True)
