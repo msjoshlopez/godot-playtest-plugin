@@ -29,7 +29,7 @@ def main():
         '[editor_plugins]\nenabled=PackedStringArray("res://addons/godot_playtest/plugin.cfg", "res://addons/window_check/plugin.cfg")\n', encoding="utf-8")
     log = out / "editor.log"
     with log.open("w", encoding="utf-8") as stream:
-        editor = subprocess.Popen([sys.argv[1], "--editor", "--verbose", "--rendering-method", "gl_compatibility", "--path", str(proj)],
+        editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
                                   env={**os.environ, "WINDOW_CHECK_OUT": str(out)}, stdout=stream, stderr=stream)
         try:
             editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
@@ -37,6 +37,10 @@ def main():
             editor.kill()
             print("FAIL: it never finished")
     print("the editor closed with code", editor.returncode)
+    sys.path.insert(0, str(ROOT / "addons/godot_playtest/tools"))
+    import transcribe
+    if (transcribe.speech_dir() / "install.log").is_file():
+        shutil.copy(transcribe.speech_dir() / "install.log", out / "speech-install.log")
     said = log.read_text(encoding="utf-8", errors="replace")
     print(said[-9000:])
     return 0 if "Real window: 0 problem(s)" in said else 1

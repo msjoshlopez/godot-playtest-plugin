@@ -62,8 +62,22 @@ def main():
             return fail("Python can't make a folder for it. On Ubuntu or Debian, install python3-venv first.")
     say("Downloading the speech tool.")
     run([python, "-m", "pip", "install", "--upgrade", "pip"])
-    if not run([python, "-m", "pip", "install", "--only-binary=:all:", "faster-whisper>=1.1,<2"]):
-        return fail("The speech tool didn't download. Check your internet connection.")
+    get_tool = [python, "-m", "pip", "install", "--only-binary=:all:", "faster-whisper>=1.1,<2"]
+    if not run(get_tool):
+        # A brand-new Python can be too new for it. uv fetches one that works, only for this folder.
+        if not run([python, "-m", "pip", "install", "--only-binary=:all:", "uv"]):
+            return fail("The speech tool didn't download. Check your internet connection.")
+        say("Getting a version of Python it works with.")
+        first = home / "first-python"
+        shutil.rmtree(first, ignore_errors=True)
+        (home / "python").rename(first)
+        uv = first / python.relative_to(home / "python")
+        made = run([uv, "-m", "uv", "venv", "--managed-python", "--python", "3.12", "--seed", home / "python"])
+        shutil.rmtree(first, ignore_errors=True)
+        say("Downloading the speech tool.")
+        if not (made and run(get_tool)):
+            shutil.rmtree(home / "python", ignore_errors=True)
+            return fail("The speech tool didn't install on this computer.")
 
     getting = True
 

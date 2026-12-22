@@ -103,7 +103,8 @@ def speech_python():
 
 
 def speech_env():
-    return {**os.environ, "PYTHONUTF8": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+    return {**os.environ, "PYTHONUTF8": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+            "UV_PYTHON_INSTALL_DIR": str(speech_dir() / "own-python"), "UV_NO_CACHE": "1"}
 
 
 def find_engine(model_flag=None, project_root=None):
