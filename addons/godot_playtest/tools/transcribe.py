@@ -239,20 +239,37 @@ SPEECH_CODE = """
 import json, sys, wave
 import numpy
 from faster_whisper import WhisperModel
-wav, model, language, threads = sys.argv[1:]
+wav, model, language, threads, game = sys.argv[1:]
 # Its own file reader breaks with some versions of PyAV, so read the sound here.
 with wave.open(wav) as w:
     sound = numpy.frombuffer(w.readframes(w.getnframes()), "int16").astype("float32") / 32768
 whisper = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=int(threads))
-lines, _ = whisper.transcribe(sound, language=None if language == "auto" else language, vad_filter=True, word_timestamps=True, condition_on_previous_text=False)
-# The words know when they were said. A whole line can start early, across a pause.
-print(json.dumps([{"start": s.words[0].start if s.words else s.start, "end": s.words[-1].end if s.words else s.end, "text": s.text.strip()} for s in lines]))
+options = dict(vad_filter=True, word_timestamps=True, condition_on_previous_text=False)
+lines, about = whisper.transcribe(sound, language=None if language == "auto" else language, **options)
+if about.language == "en":
+    # A hint about the topic, or "playtest" comes out as "plate test". It's in English, so it would confuse other languages.
+    # Nothing has been written down yet at this point, so starting over costs almost no time.
+    lines, _ = whisper.transcribe(sound, language="en", initial_prompt=f"A playtest of the game {game}." if game else "A game playtest.", **options)
+# The words know when they were said. A whole line can start early across a pause, or have a long one in the middle,
+# so a pause of PAUSE seconds starts a new line.
+PAUSE = 3
+out = []
+for line in lines:
+    last = None
+    for word in line.words or [line]:
+        text = getattr(word, "word", None) or line.text
+        if last is None or word.start - last > PAUSE:
+            out.append({"start": word.start, "end": word.end, "text": text})
+        else:
+            out[-1]["text"] += text
+        out[-1]["end"] = last = word.end
+print(json.dumps([{**l, "text": l["text"].strip()} for l in out]))
 """
 
 
-def with_speech(wav, language, threads):
+def with_speech(wav, language, threads, game=""):
     r = subprocess.run(
-        [str(speech_python()), "-c", SPEECH_CODE, str(wav), str(speech_dir() / "model"), language, str(threads)],
+        [str(speech_python()), "-c", SPEECH_CODE, str(wav), str(speech_dir() / "model"), language, str(threads), game],
         capture_output=True,
         encoding="utf-8",
         env={**speech_env(), "HF_HUB_OFFLINE": "1"},
@@ -269,6 +286,7 @@ def main():
     parser.add_argument("--project-root")
     parser.add_argument("--out")
     parser.add_argument("--language", default="auto", help="a code such as en or ja. auto works it out")
+    parser.add_argument("--game", default="", help="the game's name, which helps it hear the right words")
     parser.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 4) - 2)))
     args = parser.parse_args()
 
@@ -298,7 +316,7 @@ def main():
         elif engine == "mlx_whisper":
             segments = with_mlx(find_tool("mlx_whisper"), wav, args.language, tmp)
         else:
-            engine, segments = "faster-whisper", with_speech(wav, args.language, args.threads)
+            engine, segments = "faster-whisper", with_speech(wav, args.language, args.threads, args.game)
         heard = len(segments)
         segments, threshold = gate([s for s in segments if s["text"]], wav)
 

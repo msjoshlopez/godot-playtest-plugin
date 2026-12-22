@@ -500,7 +500,7 @@ def finish(out, game_events, args, meta, log):
 
     steps = []
     if meta["mic"] and meta["micDb"] is not None and meta["micDb"] >= -48 and _transcribe.find_engine(args.whisper_model or None, args.project_root):
-        t_args = [out / "mic.wav", "--project-root", args.project_root, "--language", args.language]
+        t_args = [out / "mic.wav", "--project-root", args.project_root, "--language", args.language, "--game", str(meta.get("projectName", ""))]
         if args.whisper_model:
             t_args += ["--model", args.whisper_model]
         steps.append(["transcribe.py", *t_args])

@@ -27,7 +27,7 @@ SPIKE_CLUSTER_S = 2.0
 SPIKE_KEEP_GAP_MS = 50.0
 SPIKE_KEEP_COUNT = 3
 SPIKE_AFTER_LOAD_S = 1.5
-PRIORITY = {"death": 0, "marker": 1, "stall": 2, "frame-spike": 3, "talk": 4}
+PRIORITY = {"death": 0, "marker": 1, "stall": 2, "talk": 3, "frame-spike": 4}
 
 
 def where(row):
@@ -154,6 +154,20 @@ def anchors(rows, talk, offset):
 
 
 def merge(items, video_len=None):
+    """Join moments that run into each other. Slow frames are everywhere, so they never stretch a moment or join two together."""
+    main = join([i for i in items if i[0] != "frame-spike"], video_len)
+    alone = []
+    for item in items:
+        if item[0] == "frame-spike":
+            home = next((w for w in main if w["start"] <= item[1] <= w["end"]), None)
+            if home:
+                home["reasons"].append({"type": item[0], "atS": round(item[1], 2), "detail": item[4]})
+            else:
+                alone.append(item)
+    return sorted(split(main + join(alone, video_len)), key=lambda w: w["start"])
+
+
+def join(items, video_len):
     items = sorted(items, key=lambda a: a[2])
     windows = []
     for kind, at, start, end, detail in items:
@@ -166,7 +180,10 @@ def merge(items, video_len=None):
             windows[-1]["reasons"].append(reason)
         else:
             windows.append({"start": start, "end": end, "reasons": [reason]})
+    return windows
 
+
+def split(windows):
     out = []
     for w in windows:
         if w["end"] - w["start"] <= MAX_LEN_S:

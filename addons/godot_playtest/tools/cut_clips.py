@@ -152,8 +152,8 @@ def describe(row):
         return f"hit: health {row.get('before')} -> {row.get('health')}, {src.get('kind', '')} {src.get('by', '')}".rstrip(" ,")
     if row.get("text"):
         return f'{kind}: "{row["text"]}"'
-    parts = [f"{k}={json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in row.items() if k not in ("t", "type")]
-    return f"{kind}: " + ", ".join(parts)[:200]
+    parts = [f"{k}={json.dumps(v) if isinstance(v, (dict, list)) else v}" for k, v in row.items() if k not in ("t", "type") and v not in ("", None, [], {})]
+    return f"{kind}: " + ", ".join(parts)[:200] if parts else kind
 
 
 def main():

@@ -357,6 +357,47 @@ def test_synthetic_pipeline():
         check(len(clips["moments"]) == 1 and clips["moments"][0]["clip"] and len(clips["moments"][0]["frames"]) == 3, "cut_clips produces mp4 clip and 3 stills")
 
 
+def test_voice_in_the_video():
+    """The voice has to line up with the video, and only real dropouts may be called dropouts."""
+    if not shutil.which("ffmpeg"):
+        print("SKIP: voice tests (ffmpeg not installed)")
+        return
+    rate, start = 16000, 1_766_180_000_000
+
+    def tone(n):
+        return struct.pack("<hh", 6000, -6000) * (n // 2)
+
+    def fade(n):  # A word that dies away, like any normal pause.
+        return b"".join(struct.pack("<h", int((6000 if i % 2 else -6000) * (1 - i / n))) for i in range(n))
+
+    holes = (tone(1600) + bytes(2 * 160)) * 15
+    pauses = (tone(800) + fade(800) + bytes(2 * 160) + fade(800)[::-1][: 2 * 800]) * 12
+    for name, sound, trim_ms, want_gaps, want_issue in (
+        ("steady", tone(rate * 3), 0, 0, None),
+        ("late start", bytes(2 * rate // 2) + tone(rate * 3), 500, 0, None),
+        ("holes", holes + tone(rate), 0, 15, "frequent mic gaps"),
+        ("pauses", pauses + tone(rate), 0, 0, None),
+        ("cut short", tone(rate), 0, 0, "mic audio short"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="playtest-voice-") as tmp:
+            sess = Path(tmp)
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2", "-c:v", "mjpeg", str(sess / "frames.mjpg")], check=True)
+            (sess / "mix.f32").write_bytes(struct.pack("<ff", 0.1, -0.1) * 96000)
+            with wave.open(str(sess / "voice.wav"), "wb") as w:
+                w.setparams((1, 2, rate, 0, "NONE", None))
+                w.writeframes(sound)
+            meta = {"sampleRate": 48000, "frames": 60, "fps": 30, "elapsedMs": 2000, "videoStartUnixMs": start, "micStartUnixMs": start - trim_ms,
+                    "micEndedEarly": False, "audioDropped": 0, "actions": 5, "mode": "full", "gameExit": 0, "reason": "F9"}
+            with (sess / "review.log").open("w") as log:
+                run_session.encode(sess, meta, log)
+            issues = run_session.recording_issues(meta)
+            check(meta["micGaps"] == want_gaps and (issues == [] if want_issue is None else len(issues) == 1 and want_issue in issues[0]), f"voice, {name}: {meta['micGaps']} dropouts, {issues}")
+            if trim_ms:
+                with wave.open(str(sess / "mic.wav"), "rb") as w:
+                    first = struct.unpack("<h", w.readframes(1))[0]
+                check(abs(first) > 1000, "a microphone that opened early is trimmed to where the video starts")
+
+
 def test_any_games_events():
     """A farming game with events of its own. Nothing in the tools knows about any of these."""
     with tempfile.TemporaryDirectory(prefix="playtest-farm-") as tmp:
@@ -364,6 +405,7 @@ def test_any_games_events():
         rows = [{"type": "header", "startUnixMs": 1000, "game": "Moon Farmer"},
                 {"t": 100, "type": "scene-enter", "scene": "Farm", "file": "res://farm.tscn"},
                 {"t": 4000, "type": "level-up", "scene": "Farm", "level": 2},
+                {"t": 4500, "type": "save", "slot": "", "tags": []},
                 {"t": 5000, "type": "villager-line", "text": "Nice turnips"},
                 {"t": 9000, "type": "death", "scene": "Mine", "cause": {"kind": "enemy", "by": "slime"}},
                 {"t": 9500, "type": "death"}]
@@ -375,10 +417,22 @@ def test_any_games_events():
             check(r.returncode == 0, f"{tool} reads another game's events {r.stderr[-300:]}")
         report = (folder / "report.md").read_text(encoding="utf-8")
         timeline = report[report.index("## Timeline"):report.index("## Moments")]
-        check("level-up: scene=Farm, level=2" in timeline and 'villager-line: "Nice turnips"' in timeline, "its own events are on the timeline")
+        check("level-up: scene=Farm, level=2" in timeline and 'villager-line: "Nice turnips"' in timeline and "| save\n" in timeline, "its own events are on the timeline, without blank details")
         check("water-crop" not in timeline and "water-crop x40" in report and "water-crop 40" in report, "and very common ones are counted instead")
         check("DEATH in Mine: enemy slime" in report and "died in Mine: enemy slime" in report and "?" not in report.split("## Session")[1], "with no blanks where it left something out")
         check(not re.search(r"\b(room|claw|puzzle)", report, re.I), "and no words from anyone else's game")
+
+
+def test_moments_stay_apart():
+    """Two comments with small slowdowns in between used to come out as one clip of the whole playtest."""
+    sys.path.insert(0, str(TOOLS))
+    import pick_moments
+    rows = [{"t": t * 1000, "type": "frame-spike", "gapMs": 90} for t in (7.8, 29.0, 34.0, 41.1)]
+    talk = [{"start": 5.1, "end": 11.0, "text": "let's go"}, {"start": 22.6, "end": 30.0, "text": "that box was in the way"}]
+    found = pick_moments.merge(pick_moments.anchors(rows, talk, 0.0), 45.0)
+    spans = [(round(w["start"], 1), round(w["end"], 1), sorted({r["type"] for r in w["reasons"]})) for w in found]
+    check([s[2] for s in spans] == [["frame-spike", "talk"], ["frame-spike", "talk"], ["frame-spike"], ["frame-spike"]] and spans[1][:2] == (19.6, 33.0),
+          f"each comment gets its own moment {spans}")
 
 
 def test_readme_settings():
@@ -455,7 +509,9 @@ def main():
     test_own_speech_tool()
     test_preflight()
     test_synthetic_pipeline()
+    test_voice_in_the_video()
     test_any_games_events()
+    test_moments_stay_apart()
     test_readme_settings()
     test_godot_script_compile()
     print(f"\nResult: {total - len(failures)}/{total} checks passed.")
