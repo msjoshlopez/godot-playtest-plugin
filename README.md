@@ -8,7 +8,7 @@ Built so you never again finish a 20-minute playtest only to discover your micro
 
 - **One-click Playtest button** in the Godot Editor's top bar. It opens a window that says what's happening and puts the next thing to press right under it:
   - **Live voice wave** drawn from the same CoreAudio + `AVAudioEngine` capture pipeline that records your voice (macOS), with a Godot-native fallback on Windows/Linux.
-  - **Microphone picker**, plus **Hear yourself** (macOS), which counts 3, 2, 1, beeps, records you for three seconds and plays it straight back.
+  - **Microphone picker**, plus **Hear yourself**, which counts 3, 2, 1, beeps, records you for three seconds and plays it straight back.
   - **Plain-language mic problems with a fix button**: blocked by macOS privacy, muted or turned all the way down, silent, unplugged, or a built-in mic shut off by a closed laptop lid. If you press start before it has heard your voice, it asks first.
   - **Setup checks** for your controller, game sound, video tools, disk space and transcripts.
   - **Your playtests**: every past recording with a picture, length, marks and warnings, and buttons to watch it, read its report or open its folder.
@@ -39,7 +39,7 @@ What it sets up for you:
 
 Linux installs know `apt`, `dnf`, `pacman` and `zypper`, and ask for your password in a normal window. Fedora needs RPM Fusion turned on first, and the window links to it. If an install fails, you can copy the command and run it yourself. If you already have `whisper-cli` with a `ggml-*.bin` model, or `mlx_whisper`, it uses that for transcripts.
 
-**What's been tested.** Every change is tried on clean Windows and Ubuntu computers on GitHub: the installs, a real recording and a transcript. macOS is used daily. Not tried yet: a real microphone on Windows, and Fedora, Arch and openSUSE. The live mic check on Windows and Linux needs **Audio > Driver > Enable Input** in Project Settings, and **Hear yourself** is macOS only for now.
+**What's been tested.** macOS is used daily. The installs, a real recording and a transcript have run on clean Windows and Ubuntu computers, and the microphone check and **Hear yourself** on Ubuntu with a pretend microphone. Not tried yet: a microphone on Windows, and Fedora, Arch and openSUSE.
 
 ## Optional `res://playtest.cfg`
 

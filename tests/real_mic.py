@@ -44,8 +44,11 @@ def read(path):
 
 
 def ffmpegs():
-    cmd = ["tasklist", "/FI", "IMAGENAME eq ffmpeg.exe"] if os.name == "nt" else ["pgrep", "-x", "ffmpeg"]
-    return subprocess.run(cmd, capture_output=True, text=True).stdout.lower().count("ffmpeg.exe" if os.name == "nt" else "\n")
+    if os.name == "nt":
+        return subprocess.run(["tasklist", "/FI", "IMAGENAME eq ffmpeg.exe"], capture_output=True, text=True).stdout.lower().count("ffmpeg.exe")
+    # Z is a program that has ended and is only waiting to be cleared away. Containers can leave those.
+    lines = subprocess.run(["ps", "-eo", "stat,comm"], capture_output=True, text=True).stdout.splitlines()
+    return sum(1 for line in lines if line.split()[1:] == ["ffmpeg"] and not line.startswith("Z"))
 
 
 class Talking:
