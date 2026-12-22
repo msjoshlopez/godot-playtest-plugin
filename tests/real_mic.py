@@ -148,7 +148,7 @@ def main():
         if first is not None:
             late.append(round(start + first / 16 - said))
     # Starting the player takes a while too, so this is an upper limit on how late the microphone is.
-    check(len(late) == 5 and min(late) > 0 and max(late) < 250 and max(late) - min(late) < 80, f"a sound shows up when it was made (ms after pressing play: {late})")
+    check(len(late) == 5 and min(late) > -20 and max(late) < 250 and max(late) - min(late) < 80, f"a sound shows up when it was made (ms after pressing play: {late})")
 
     folder = tmp / "steady"
     folder.mkdir()

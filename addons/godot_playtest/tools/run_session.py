@@ -38,6 +38,7 @@ IS_WIN = platform.system() == "Windows"
 
 FF = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
 MIC_RATE = 16000
+CUT_OFF = 500  # About -36 dB. Louder than this right before and after a hole means it cut a sound off.
 
 
 def now_ms():
@@ -357,15 +358,19 @@ def peak(path, log):
 
 
 def mic_gaps(path):
-    """Count repeated 5-30 ms exact-zero holes in the final mono PCM WAV."""
+    """Count 5 to 30 ms holes of exact silence that cut a sound off. Quiet pauses fade in and out, so they don't count."""
     count = 0
     with wave.open(str(path), "rb") as stream:
         tail = b""
         while block := stream.readframes(MIC_RATE * 10):
             data = tail + block
             complete = data.rstrip(b"\0")
-            tail = data[len(complete):][:1024]
-            count += sum(1 for gap in re.finditer(rb"\x00{160,}", complete) if len(gap[0]) <= 960)
+            tail = data[len(complete) - len(complete) % 2:][:1024]
+            sound = array.array("h", data[:len(data) & ~1])
+            for hole in re.finditer(rb"\x00{160,}", complete):
+                a, b = hole.start() // 2, hole.end() // 2
+                if len(hole[0]) <= 960 and all(max(map(abs, side), default=0) >= CUT_OFF for side in (sound[max(0, a - 8):a + 1], sound[b:b + 8])):
+                    count += 1
     return count
 
 
