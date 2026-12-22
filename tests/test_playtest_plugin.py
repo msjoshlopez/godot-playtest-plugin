@@ -200,6 +200,37 @@ def test_hear_yourself_cut():
         check(abs((first - 1000) * 10 - want) <= 10, f"Hear yourself starts after the beep ({(first - 1000) * 10} ms, want {want})")
 
 
+def test_own_speech_tool():
+    """A transcript from the plugin's own speech install, with a stand-in for the speech model itself."""
+    if platform.system() == "Windows":
+        print("SKIP: speech stand-in (needs a shell script)")
+        return
+    with tempfile.TemporaryDirectory(prefix="playtest-speech-") as tmp:
+        base = Path(tmp) / ("Library/Application Support" if IS_MAC else ".local/share") / "godot-playtest/speech"
+        python = base / "python/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text('#!/bin/sh\necho \'[{"start": 0.5, "end": 1.0, "text": "I jumped"}, {"start": 1.6, "end": 1.9, "text": "made up"}]\'\n')
+        python.chmod(0o755)
+        wav = Path(tmp) / "mic.wav"
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"".join(struct.pack("<h", 8000 * (i // 20 % 2) if 8000 < i < 16000 else 0) for i in range(32000)))
+        env = {**os.environ, "HOME": tmp, "XDG_DATA_HOME": ""}
+        env.pop("XDG_DATA_HOME")
+        cmd = [sys.executable, str(TOOLS / "transcribe.py"), str(wav), "--model", "/no/such/model"]
+        if shutil.which("mlx_whisper"):
+            print("SKIP: this computer has mlx_whisper, which comes first")
+            return
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        check(r.returncode != 0 and "Set up transcripts" in r.stderr, "without a speech tool, it says where to get one")
+        (base / "ready").touch()
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        said = json.loads((Path(tmp) / "transcript.json").read_text(encoding="utf-8")) if r.returncode == 0 else {}
+        check([s["text"] for s in said.get("segments", [])] == ["I jumped"], f"the plugin's own speech tool writes the transcript, minus words over silence {r.stderr[-200:]}")
+
+
 def test_preflight():
     with tempfile.TemporaryDirectory(prefix="playtest-preflight-") as tmp:
         out_json = Path(tmp) / "preflight.json"
@@ -213,7 +244,7 @@ def test_preflight():
         check(r.returncode == 0, "run_session.py --preflight exits 0")
         check(out_json.is_file(), "run_session.py --preflight writes --out-json file")
         data = json.loads(out_json.read_text(encoding="utf-8")) if out_json.is_file() else {}
-        for key in ("platform", "ffmpeg", "ffprobe", "diskFreeGb", "mic"):
+        for key in ("platform", "ffmpeg", "transcriber", "diskFreeGb", "mic"):
             check(key in data, f"preflight JSON includes {key}")
         check(data.get("diskFreeGb", -1) > 0, f"preflight reports positive disk space ({data.get('diskFreeGb')} GB)")
 
@@ -358,6 +389,7 @@ def test_godot_script_compile():
 def main():
     test_mac_mic()
     test_hear_yourself_cut()
+    test_own_speech_tool()
     test_preflight()
     test_synthetic_pipeline()
     test_godot_script_compile()

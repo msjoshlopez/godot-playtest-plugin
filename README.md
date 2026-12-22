@@ -13,6 +13,8 @@ Built so you never again finish a 20-minute playtest only to discover your micro
   - **Setup checks** for your controller, game sound, video tools, disk space and transcripts.
   - **Your playtests**: every past recording with a picture, length, marks and warnings, and buttons to watch it, read its report or open its folder.
   - **Mid-recording mic watch**: the game window's title shows `[MIC SILENT!]` or `[MIC MUTED!]` if your mic cuts out during a session.
+  - **Setup steps**: if your computer is missing something, it shows what, why, and an Install button.
+  - **Copy prompt for AI**: copies a message that tells any AI where the playtest is, what each file holds and what to look for.
 - **Matches your editor theme**, light or dark, at any display scale.
 - **Zero-config for any Godot 4 game**:
   - Drop `addons/godot_playtest/` into any project and enable **Playtest Studio**.
@@ -20,13 +22,24 @@ Built so you never again finish a 20-minute playtest only to discover your micro
   - Automatically logs scene changes, input presses, 50+ ms frame spikes, and `F8` / `L3` player bookmarks (`generic_events.jsonl`), while seamlessly upgrading to your game's own custom `user://playtests/<session>/events.jsonl` and `Capture.frame_costs()` hook if present.
 - **Optional per-game `res://playtest.cfg`** for the Whisper model path, frame rate, controls hint, and pre-launch checks.
 
-## Quick Install (30 Seconds)
+## Install
 
 1. Copy `addons/godot_playtest/` into your Godot 4 project's `addons/` folder.
 2. In Godot: **Project -> Project Settings -> Plugins**, enable **Playtest Studio**.
-3. Make sure `ffmpeg` is installed (`brew install ffmpeg` on macOS).
-4. Optional for local voice transcripts: install `whisper-cpp` (`brew install whisper-cpp`) and save a `ggml-*.bin` model (such as `ggml-large-v3-turbo.bin`) in `~/.cache/godot-playtest/models/` or point `whisper_model` at it in `res://playtest.cfg`.
-5. Click **Playtest** in the Godot Editor top toolbar, talk until it says **Ready to record**, and click **Start playtest** (or **45-second check**).
+3. Click **Playtest** in the top toolbar. If your computer is missing anything, the window shows what it is, what it's for, and an **Install** button.
+4. Talk until it says **Ready to record**, then click **Start playtest** (or **45-second check**).
+
+What it sets up for you:
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Runs the recorder | Python, with `winget` | Apple's Command Line Tools | Python, with your package manager |
+| Makes the video | ffmpeg, with `winget` | ffmpeg, with Homebrew | ffmpeg, with your package manager |
+| Transcripts (optional) | faster-whisper, in its own folder | same | same |
+
+Linux installs know `apt`, `dnf`, `pacman` and `zypper`, and ask for your password in a normal window. Fedora needs RPM Fusion turned on first, and the window links to it. If an install fails, you can copy the command and run it yourself. If you already have `whisper-cli` with a `ggml-*.bin` model, or `mlx_whisper`, it uses that for transcripts.
+
+**Tested so far on macOS only.** The Windows and Linux steps haven't been run on a real computer yet. The live mic check on those two needs **Audio > Driver > Enable Input** in Project Settings, and **Hear yourself** is macOS only for now.
 
 ## Optional `res://playtest.cfg`
 
@@ -40,6 +53,7 @@ fps = 30
 width = 1280
 height = 720
 quick_seconds = 45
+language = "auto"  # Or a code such as "en" or "ja"
 whisper_model = "res://tools/playtest/models/ggml-large-v3-turbo.bin"
 pre_check_script = "res://tools/check_native_test_processes.py"
 controls_hint = "Talk and play as usual. Press F8 to mark a moment. Press F9 to finish."

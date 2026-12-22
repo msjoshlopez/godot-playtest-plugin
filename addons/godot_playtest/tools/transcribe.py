@@ -6,14 +6,15 @@ Usage:
 
 Writes transcript.json beside the recording:
   {"segments": [{"start": s, "end": s, "text": ...}], ...} in video seconds.
-Uses whisper-cli (whisper.cpp) with a local ggml model, or mlx_whisper if installed.
-Nothing is downloaded or installed automatically.
+Uses whisper-cli (whisper.cpp) with a local ggml model or mlx_whisper if someone has them. Otherwise it uses the
+plugin's own copy of faster-whisper, which setup_speech.py installs. Nothing is sent anywhere.
 """
 import argparse
 import array
 import json
 import math
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 MODEL_NAME = "ggml-large-v3-turbo.bin"
-MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin"
 MEDIA = (".mov", ".mp4", ".m4a", ".wav", ".aiff", ".aif", ".mp3", ".caf")
 FRAME_S = 0.05
 
@@ -81,16 +81,33 @@ def find_model(flag=None, project_root=None):
     return None
 
 
-def install_hint(project_root=None):
-    target = Path.home() / ".cache/godot-playtest/models" / MODEL_NAME
-    return (
-        "Optional local transcription setup (nothing was installed for you):\n"
-        "  1. whisper.cpp:   brew install whisper-cpp\n"
-        f"  2. Model file:    {MODEL_NAME} saved to {target}\n"
-        f"                    from {MODEL_URL}\n"
-        "     (or set whisper_model in res://playtest.cfg or $GODOT_PLAYTEST_WHISPER_MODEL)\n"
-        "  3. ffmpeg:        brew install ffmpeg"
-    )
+def speech_dir():
+    """Where the plugin's own speech to text lives, once someone installs it from the setup screen."""
+    if platform.system() == "Darwin":
+        base = Path.home() / "Library/Application Support"
+    elif platform.system() == "Windows":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    return base / "godot-playtest" / "speech"
+
+
+def speech_python():
+    inside = "Scripts/python.exe" if platform.system() == "Windows" else "bin/python"
+    return speech_dir() / "python" / inside
+
+
+def speech_env():
+    return {**os.environ, "PYTHONUTF8": "1", "HF_HUB_DISABLE_TELEMETRY": "1", "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+
+
+def find_engine(model_flag=None, project_root=None):
+    """What can write down speech here: "whisper-cli", "mlx_whisper", "speech" (the plugin's own) or ""."""
+    if find_tool("whisper-cli") and find_model(model_flag, project_root):
+        return "whisper-cli"
+    if find_tool("mlx_whisper"):
+        return "mlx_whisper"
+    return "speech" if (speech_dir() / "ready").is_file() and speech_python().is_file() else ""
 
 
 def to_wav(source, wav):
@@ -169,6 +186,8 @@ def gate(segments, wav):
 def with_whisper_cli(cli, model, wav, language, threads):
     base = wav.with_suffix("")
     vad = find_vad(model)
+    if ".en" in model.name:
+        language = "en"  # These models only know English.
     cmd = [
         cli, "-m", str(model), "-f", str(wav), "-l", language,
         "-oj", "-of", str(base), "-t", str(threads), "-np", "-ml", "60", "-sow",
@@ -194,7 +213,7 @@ def with_whisper_cli(cli, model, wav, language, threads):
 
 def with_mlx(mlx, wav, language, tmp):
     r = subprocess.run(
-        [mlx, str(wav), "--language", language, "--output-format", "json", "--output-dir", str(tmp)],
+        [mlx, str(wav), "--output-format", "json", "--output-dir", str(tmp)] + ([] if language == "auto" else ["--language", language]),
         capture_output=True,
         text=True,
     )
@@ -208,13 +227,35 @@ def with_mlx(mlx, wav, language, tmp):
     ]
 
 
+SPEECH_CODE = """
+import json, sys
+from faster_whisper import WhisperModel
+wav, model, language, threads = sys.argv[1:]
+whisper = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=int(threads))
+lines, _ = whisper.transcribe(wav, language=None if language == "auto" else language, vad_filter=True, condition_on_previous_text=False)
+print(json.dumps([{"start": s.start, "end": s.end, "text": s.text.strip()} for s in lines]))
+"""
+
+
+def with_speech(wav, language, threads):
+    r = subprocess.run(
+        [str(speech_python()), "-c", SPEECH_CODE, str(wav), str(speech_dir() / "model"), language, str(threads)],
+        capture_output=True,
+        encoding="utf-8",
+        env={**speech_env(), "HF_HUB_OFFLINE": "1"},
+    )
+    if r.returncode != 0:
+        sys.exit("transcribe: faster-whisper failed: " + r.stderr.strip()[-600:])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("source", help="session folder or a video/audio file")
     parser.add_argument("--model")
     parser.add_argument("--project-root")
     parser.add_argument("--out")
-    parser.add_argument("--language", default="en")
+    parser.add_argument("--language", default="auto", help="a code such as en or ja. auto works it out")
     parser.add_argument("--threads", type=int, default=max(1, min(8, (os.cpu_count() or 4) - 2)))
     args = parser.parse_args()
 
@@ -230,20 +271,21 @@ def main():
             sys.exit(f"transcribe: {source} is not a supported video or audio file.")
         out = Path(args.out or source.with_name("transcript.json"))
 
-    cli, mlx = find_tool("whisper-cli"), find_tool("mlx_whisper")
-    model = find_model(args.model, args.project_root) if cli else None
-    if not cli and not mlx:
-        sys.exit("transcribe: no local Whisper installed (looked for whisper-cli and mlx_whisper).\n\n" + install_hint(args.project_root))
-    if cli and not model and not mlx:
-        sys.exit("transcribe: whisper-cli found but no ggml model file located.\n\n" + install_hint(args.project_root))
+    engine = find_engine(args.model, args.project_root)
+    if not engine:
+        sys.exit("transcribe: speech to text isn't installed. Open Playtest in Godot and click Set up transcripts.")
 
     with tempfile.TemporaryDirectory(prefix="playtest-transcribe-") as tmp:
         wav = Path(tmp) / "audio.wav"
         to_wav(source, wav)
-        if cli and model:
-            engine, segments = f"whisper-cli ({model.name})", with_whisper_cli(cli, model, wav, args.language, args.threads)
+        if engine == "whisper-cli":
+            model = find_model(args.model, args.project_root)
+            engine = f"whisper-cli ({model.name})"
+            segments = with_whisper_cli(find_tool("whisper-cli"), model, wav, args.language, args.threads)
+        elif engine == "mlx_whisper":
+            segments = with_mlx(find_tool("mlx_whisper"), wav, args.language, tmp)
         else:
-            engine, segments = "mlx_whisper", with_mlx(mlx, wav, args.language, tmp)
+            engine, segments = "faster-whisper", with_speech(wav, args.language, args.threads)
         heard = len(segments)
         segments, threshold = gate([s for s in segments if s["text"]], wav)
 

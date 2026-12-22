@@ -147,3 +147,46 @@ static func plain_issue(raw: String) -> String:
 	if note.begins_with("see review.log for "):
 		return "The %s step failed. Details are in review.log." % note.trim_prefix("see review.log for ")
 	return note
+
+
+## A message to paste into any AI, even one that has never seen this project or this plugin.
+## It only mentions files that are really there.
+static func ai_prompt(session: Dictionary, project_name: String, project_folder: String) -> String:
+	var folder := str(session.folder)
+	var about := [
+		["report.md", "start here. It has the timeline, plus the moments worth checking and their clips"],
+		["transcript.json", "what I said out loud while playing, with times in the video"],
+		["mic.wav", "my voice on its own"],
+		["screen.mp4", "the whole video, with the game's sound and my voice"],
+		["clips", "short videos of the moments in the report"],
+		["frames", "pictures from those moments"],
+		["events.jsonl", "every button press and game event, one per line. t is in milliseconds, and report.md says how it lines up with the video"],
+		["checks.txt", "problems with the recording itself, not the game"],
+	]
+	var files := PackedStringArray()
+	for pair: Array in about:
+		var path := folder.path_join(pair[0])
+		if FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path):
+			files.append("- %s: %s." % pair)
+	var heard := FileAccess.file_exists(folder.path_join("transcript.json"))
+	if not heard and FileAccess.file_exists(folder.path_join("mic.wav")):
+		files.append("There's no transcript, so please transcribe mic.wav first if you can.")
+	return """I just playtested my Godot game, "%s". Please go through the recording and tell me what to improve.
+
+The recording is in this folder on my computer:
+%s
+
+What's in it:
+%s
+
+The game's project folder:
+%s
+
+Please tell me:
+1. Where I got stuck, confused or annoyed, and where I had fun. Give the time in the video%s.
+2. Bugs, slowdowns and anything that looked wrong.
+3. The three changes that would help most, and where in the project to make them.
+
+Go by what the recording shows, and say when you're guessing. Don't change any files yet.
+If you can't open files on my computer, tell me which ones to attach.
+""" % [project_name, folder, "\n".join(files), project_folder, " and quote what I said" if heard else ""]

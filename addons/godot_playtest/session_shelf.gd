@@ -7,6 +7,7 @@ const StatusMark = preload("res://addons/godot_playtest/status_mark.gd")
 const WIDTH := 304.0
 const PAD := 18.0
 
+var project_name: String = ""
 var _style: RefCounted
 var _sessions: Array[Dictionary] = []
 var _chosen: Dictionary = {}
@@ -79,6 +80,8 @@ func _init(style: RefCounted) -> void:
 	var folder: Button = style.button("", "SmallButton", "folder", "Show the files")
 	folder.pressed.connect(open_folder)
 	buttons.add_child(folder)
+	_detail.add_child(_style.ask_ai_button(func() -> String:
+		return SessionStore.ai_prompt(_chosen, project_name, ProjectSettings.globalize_path("res://"))))
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL

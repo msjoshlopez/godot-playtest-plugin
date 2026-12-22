@@ -12,6 +12,7 @@ const PlaytestConfig = preload("res://addons/godot_playtest/playtest_config.gd")
 const StudioStyle = preload("res://addons/godot_playtest/studio_style.gd")
 const StatusMark = preload("res://addons/godot_playtest/status_mark.gd")
 const VoiceWave = preload("res://addons/godot_playtest/voice_wave.gd")
+const SetupGuide = preload("res://addons/godot_playtest/setup_guide.gd")
 const SessionStore = preload("res://addons/godot_playtest/session_store.gd")
 const SessionShelf = preload("res://addons/godot_playtest/session_shelf.gd")
 const StudioButton = preload("res://addons/godot_playtest/studio_button.gd")
@@ -33,14 +34,14 @@ const BEEP_CLEAR_MS := 250  # What you hear back starts here, so the beep isn't 
 const PRIVACY_URL := "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 const SOUND_URL := "x-apple.systempreferences:com.apple.preference.sound?input"
 
-enum Stage { SETUP, GUARD, RECORDING, SAVING, DONE, FAILED }
+enum Stage { SETUP, GUARD, RECORDING, SAVING, DONE, FAILED, GUIDE }
 
 ## Every microphone state: [mark, headline, what to do, fix button]. %s is the microphone's name.
 const MIC_WORDS := {
 	"scanning": ["work", "Checking your setup", "This takes a second or two.", ""],
 	"off": ["done", "Ready to record", "Your voice won't be recorded. Video, game sound and buttons will.", ""],
 	"none": ["warn", "No microphone found", "Plug one in and check again, or choose Don't record my voice.", "again"],
-	"helper": ["warn", "The mic check can't run", "It needs Apple's Command Line Tools. Install them, then check again.", "tools"],
+	"helper": ["warn", "The mic check can't run", "It needs Apple's Command Line Tools.", "guide"],
 	"error": ["warn", "The microphone isn't working", "Unplug it and plug it back in, or choose another one.", "again"],
 	"blocked": ["warn", "Godot can't use the microphone yet", "Turn on Godot in Privacy & Security, then come back here.", "privacy"],
 	"asking": ["warn", "Allow the microphone", "Click Allow in the message from macOS.", "privacy"],
@@ -63,6 +64,15 @@ var _cfg: Dictionary = {}
 var _prefs: Dictionary = {}
 var _preflight: Dictionary = {}
 var _devices: Array[Dictionary] = []
+var _python: String = ""
+
+# Setup steps
+var _os: String = OS.get_name()
+var _have: Dictionary = {}
+var _install_pid: int = -1
+var _install_id: String = ""
+var _install_queue: Array[String] = []
+var _install_notes: Dictionary = {}  # What happened to a piece, once its button was pressed.
 
 # Helper processes
 var _preflight_pid: int = -1
@@ -117,6 +127,8 @@ var _wave: VoiceWave
 var _count: Label
 var _beep: AudioStreamPlayer
 var _steps: VBoxContainer
+var _guide: VBoxContainer
+var _progress: Label
 var _still: TextureRect
 var _mic_row: HBoxContainer
 var _device_option: OptionButton
@@ -124,6 +136,7 @@ var _test_btn: StudioButton
 var _fix_btn: StudioButton
 var _fix_id: String = ""
 var _issues: VBoxContainer
+var _ask_btn: StudioButton
 var _buttons: Array[StudioButton] = []
 var _actions: Array[Callable] = [Callable(), Callable(), Callable()]
 var _hint: Label
@@ -175,7 +188,7 @@ func open() -> void:
 	else:
 		show()
 	grab_focus()
-	if _runner_pid <= 0:
+	if _runner_pid <= 0 and _install_pid <= 0:
 		_cfg = PlaytestConfig.load_project_config()
 		_go_setup()
 	_style.focus.call_deferred(_buttons[0])
@@ -239,7 +252,7 @@ func _on_window_input(event: InputEvent) -> void:
 
 ## You had to leave this window to fix a mic problem, so coming back checks again.
 func _on_focus_entered() -> void:
-	if _stage == Stage.SETUP and _mic in RECHECK_ON_FOCUS and _preflight_pid <= 0 and Time.get_ticks_msec() - _last_check_ms > 2500:
+	if (_stage == Stage.GUIDE or (_stage == Stage.SETUP and _mic in RECHECK_ON_FOCUS)) and _preflight_pid <= 0 and Time.get_ticks_msec() - _last_check_ms > 2500:
 		_refresh_preflight_and_meter()
 
 
@@ -272,6 +285,7 @@ func _build_ui() -> void:
 	col.add_child(_build_checks())
 
 	_shelf = SessionShelf.new(_style)
+	_shelf.project_name = str(_cfg.get("project_name", ""))
 	halves.add_child(_shelf)
 	_popup = PopupPanel.new()
 	add_child(_popup)
@@ -313,6 +327,9 @@ func _build_stage() -> Control:
 	_steps = _style.column(12)
 	_steps.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(_steps)
+	_guide = _style.column(18)
+	_guide.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(_guide)
 	_still = TextureRect.new()
 	_still.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_still.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT
@@ -321,6 +338,9 @@ func _build_stage() -> Control:
 	col.add_child(_still)
 	_issues = _style.column(6)
 	col.add_child(_issues)
+	_ask_btn = _style.ask_ai_button(func() -> String:
+		return SessionStore.ai_prompt(SessionStore.read(_session_folder), str(_cfg.get("project_name", "")), ProjectSettings.globalize_path("res://")))
+	col.add_child(_ask_btn)
 
 	_mic_row = _style.row(8)
 	col.add_child(_mic_row)
@@ -381,7 +401,7 @@ func _build_checks() -> Control:
 			b.wide = line.get_combined_minimum_size().x + _style.px(12))
 		b.pressed.connect(_show_check.bind(str(spec[0])))
 		row.add_child(b)
-		_checks[str(spec[0])] = {"button": b, "mark": mark, "label": l, "title": spec[1], "detail": "", "command": ""}
+		_checks[str(spec[0])] = {"button": b, "mark": mark, "label": l, "title": spec[1], "detail": ""}
 	_again_btn = _style.button("", "Quiet", "", "Check everything again")
 	_again_btn.glyph = _style.icon("refresh", 15)
 	_again_btn.tall = _style.px(28)
@@ -392,7 +412,7 @@ func _build_checks() -> Control:
 	return pad
 
 
-func _set_check(key: String, kind: String, text: String, detail: String, command: String = "") -> void:
+func _set_check(key: String, kind: String, text: String, detail: String) -> void:
 	var c: Dictionary = _checks[key]
 	(c.mark as StatusMark).kind = kind
 	(c.label as Label).text = text
@@ -401,10 +421,12 @@ func _set_check(key: String, kind: String, text: String, detail: String, command
 	_style.name_for_reader(c.button, "%s. %s" % [text, detail])
 	c.title = text
 	c.detail = detail
-	c.command = command
 
 
 func _show_check(key: String) -> void:
+	if _stage == Stage.SETUP and _mic != "scanning" and ((key == "whisper" and not _has("speech")) or (key == "encoding" and not _has("ffmpeg"))):
+		_set_stage(Stage.GUIDE)
+		return
 	var c: Dictionary = _checks[key]
 	for child: Node in _popup.get_children():
 		_popup.remove_child(child)
@@ -414,13 +436,6 @@ func _show_check(key: String) -> void:
 	var words := _style.label(c.detail, "Muted", true)
 	words.custom_minimum_size = _style.size(300, 0)
 	col.add_child(words)
-	var command := str(c.command)
-	if not command.is_empty():
-		var copy := _style.button("Copy %s" % command, "SmallButton", "copy")
-		copy.pressed.connect(func() -> void:
-			DisplayServer.clipboard_set(command)
-			copy.words = "Copied. Paste it in Terminal.")
-		col.add_child(copy)
 	_popup.add_child(col)
 	_popup.reset_size()
 	var b: Button = c.button
@@ -437,10 +452,12 @@ func _render() -> void:
 	_wave.visible = (setup and not _count.visible) or _stage == Stage.RECORDING
 	_mic_row.visible = setup
 	_steps.visible = _stage == Stage.SAVING
+	_guide.visible = _stage == Stage.GUIDE
+	_ask_btn.visible = _stage == Stage.DONE
 	_still.visible = _stage == Stage.DONE and _still.texture != null
 	_issues.visible = _stage == Stage.DONE and _issues.get_child_count() > 0
 	_clock.visible = _stage == Stage.RECORDING
-	_again_btn.disabled = not setup or _preflight_pid > 0
+	_again_btn.disabled = not (setup or _stage == Stage.GUIDE) or _preflight_pid > 0 or _install_pid > 0
 	_hint.text = ""
 	_stage_panel.add_theme_stylebox_override("panel", _style.box(_style.stage_recording if _stage == Stage.RECORDING else _style.stage, 10, 20, 16))
 	_wave.voice_color = _style.red if _stage == Stage.RECORDING else _style.green
@@ -456,6 +473,8 @@ func _render() -> void:
 			_set_button(0, "Record anyway", "RecordButton", "record", _start_recording.bind(_pending_mode, true))
 			_set_button(1, "Record without mic", "BigButton", "", _start_recording.bind(_pending_mode, false))
 			_set_button(2, "Go back", "BigButton", "", _go_setup_keep_mic)
+		Stage.GUIDE:
+			_render_guide()
 		Stage.RECORDING:
 			_render_recording()
 		Stage.SAVING:
@@ -501,8 +520,8 @@ func _render_setup(name_of_mic: String) -> void:
 func _blocker() -> Array:
 	if _mic == "scanning" or _preflight.is_empty():
 		return []
-	if not (bool(_preflight.get("ffmpeg", false)) and bool(_preflight.get("ffprobe", false))):
-		return ["Recording needs ffmpeg", "It's a free tool that makes the video. Install it in Terminal, then come back here.", "ffmpeg"]
+	if not _missing().is_empty():
+		return ["A few things to install first", "Recording needs them. It only takes a few minutes.", "guide"]
 	var free_gb := float(_preflight.get("diskFreeGb", -1.0))
 	if free_gb >= 0.0 and free_gb < MIN_FREE_GB:
 		return ["Your disk is almost full", "Recording needs %d GB free. You have %.1f GB." % [int(MIN_FREE_GB), free_gb], "again"]
@@ -551,6 +570,158 @@ func _render_steps() -> void:
 		line.add_child(mark)
 		line.add_child(_style.label(plan[i][1], "Title" if i == reached else ("" if i < reached else "Muted")))
 		_steps.add_child(line)
+
+
+# --- Setting up this computer -----------------------------------------------------------------
+
+func _has(id: String) -> bool:
+	match id:
+		"python": return not _python.is_empty() and (_os != "macOS" or not _mac_mic_bin.is_empty())
+		"ffmpeg": return bool(_preflight.get("ffmpeg", false))
+	return _has_transcriber()
+
+
+## The pieces recording can't do without that aren't here yet.
+func _missing() -> Array[String]:
+	var out: Array[String] = []
+	for piece: Array in SetupGuide.pieces(_os):
+		if piece[3] and not _has(piece[0]):
+			out.append(piece[0])
+	return out
+
+
+func _render_guide() -> void:
+	var missing := _missing()
+	var checking := _preflight_pid > 0
+	if not missing.is_empty():
+		_say("idle", "Let's get you set up", "Playtest Studio needs a couple of free tools. You only do this once.")
+	else:
+		_say("done", "You're ready to record", "Everything recording needs is here." if _has("speech") else "Speech to text is optional. You can add it now or later.")
+	for child: Node in _guide.get_children():
+		_guide.remove_child(child)
+		child.queue_free()
+	_progress = null
+	for piece: Array in SetupGuide.pieces(_os):
+		_guide.add_child(_guide_row(piece, checking))
+	var can_run := missing.filter(func(id: String) -> bool: return not str(_plan(id).program).is_empty())
+	var busy := checking or _install_pid > 0
+	if missing.is_empty():
+		_set_button(0, "Done", "MainButton", "", _go_setup, busy)
+		_set_button(1)
+	else:
+		_set_button(0, "Install what's needed", "MainButton", "", _install_all.bind(can_run), busy or can_run.is_empty())
+		_set_button(1, "Check again", "BigButton", "", _refresh_preflight_and_meter, busy)
+	_set_button(2)
+
+
+func _guide_row(piece: Array, checking: bool) -> Control:
+	var id: String = piece[0]
+	var ready := _has(id)
+	var running := _install_id == id
+	var how := _plan(id)
+	var row := _style.row(12)
+	var mark := StatusMark.new(_style, 18)
+	mark.kind = "done" if ready else ("work" if running else ("warn" if _install_notes.has(id) else "idle"))
+	mark.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(mark)
+	var words := _style.column(3)
+	words.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(words)
+	words.add_child(_style.label(piece[1] if piece[3] else "%s (optional)" % piece[1], "Title"))
+	words.add_child(_style.label(piece[2], "Muted", true))
+	if ready:
+		return row
+	var note := str(_install_notes.get(id, how.note))
+	if running:
+		note = "Installing. This can take a few minutes."
+	if not note.is_empty():
+		var l := _style.label(note, "", true)
+		words.add_child(l)
+		if running:
+			_progress = l
+	var side := _style.column(6)
+	side.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	row.add_child(side)
+	var by_hand: bool = str(how.program).is_empty() or _install_notes.has(id)
+	if not str(how.program).is_empty():
+		var go := _style.button("Try again" if _install_notes.has(id) else "Install", "SmallButton")
+		go.disabled = checking or _install_pid > 0 or (id == "speech" and not _has("python"))
+		go.pressed.connect(_install_all.bind([id]))
+		side.add_child(go)
+	if by_hand and not str(how.command).is_empty():
+		var copy := _style.button("Copy command", "SmallButton", "copy")
+		copy.tooltip_text = how.command
+		copy.pressed.connect(func() -> void:
+			DisplayServer.clipboard_set(how.command)
+			copy.words = "Copied")
+		side.add_child(copy)
+	if by_hand and not str(how.link).is_empty():
+		var web := _style.button("Open website", "SmallButton")
+		web.tooltip_text = how.link
+		web.pressed.connect(func() -> void: OS.shell_open(how.link))
+		side.add_child(web)
+	var log_file := str(SessionStore.read_json(_speech_status()).get("log", "")) if id == "speech" and _install_notes.has(id) else ""
+	if FileAccess.file_exists(log_file):
+		var details := _style.button("Show details", "SmallButton")
+		details.pressed.connect(func() -> void: OS.shell_open(log_file))
+		side.add_child(details)
+	return row
+
+
+func _plan(id: String) -> Dictionary:
+	if id != "speech":
+		return SetupGuide.plan(id, _os, _have)
+	return {
+		"program": _python if not _python.is_empty() else "python3",
+		"args": ["-X", "utf8", PlaytestConfig.plugin_dir().path_join("tools/setup_speech.py"), "--status", _speech_status()],
+		"command": "", "link": "", "note": "",
+	}
+
+
+func _speech_status() -> String:
+	return PlaytestConfig.cache_dir().path_join("setup_speech.json")
+
+
+func _install_all(ids: Array) -> void:
+	if _install_pid > 0:
+		return
+	_install_queue.assign(ids)
+	_install_next()
+
+
+func _install_next() -> void:
+	_install_id = ""
+	if _install_queue.is_empty():
+		_refresh_preflight_and_meter()
+		return
+	_install_id = _install_queue.pop_front()
+	_install_notes.erase(_install_id)
+	DirAccess.remove_absolute(_speech_status())
+	var how := _plan(_install_id)
+	_install_pid = OS.create_process(how.program, how.args)
+	if _install_pid <= 0:
+		_install_done(false)
+	_render()
+
+
+func _poll_install() -> void:
+	if _install_pid <= 0:
+		return
+	if OS.is_process_running(_install_pid):
+		var said := str(SessionStore.read_json(_speech_status()).get("text", "")) if _install_id == "speech" else ""
+		if not said.is_empty() and is_instance_valid(_progress):
+			_progress.text = said
+		return
+	_install_done(OS.get_process_exit_code(_install_pid) == 0)
+
+
+func _install_done(worked: bool) -> void:
+	_install_pid = -1
+	if not worked:
+		var said := str(SessionStore.read_json(_speech_status()).get("text", "")) if _install_id == "speech" else ""
+		_install_notes[_install_id] = said if not said.is_empty() else "That didn't install. Try again, or do it by hand and come back."
+		_install_queue.clear()
+	_install_next()
 
 
 func _render_done() -> void:
@@ -602,7 +773,7 @@ func _set_fix(id: String) -> void:
 	_fix_btn.visible = not id.is_empty()
 	_fix_btn.words = str({
 		"again": "Check again", "privacy": "Open Privacy settings", "sound": "Open Sound settings",
-		"tools": "Copy install command", "ffmpeg": "Copy install command",
+		"guide": "Set it up",
 	}.get(id, ""))
 	_style.name_for_reader(_fix_btn, _fix_btn.words)
 
@@ -618,16 +789,8 @@ func _run_fix(id: String) -> void:
 				OS.shell_open(SOUND_URL)
 			else:
 				_refresh_preflight_and_meter()
-		"tools", "ffmpeg":
-			DisplayServer.clipboard_set("xcode-select --install" if id == "tools" else _ffmpeg_command())
-			_fix_btn.words = "Copied. Paste in Terminal"
-
-
-static func _ffmpeg_command() -> String:
-	match OS.get_name():
-		"Windows": return "winget install ffmpeg"
-		"macOS": return "brew install ffmpeg"
-	return "sudo apt install ffmpeg"
+		"guide":
+			_set_stage(Stage.GUIDE)
 
 
 func _set_mic(state: String) -> void:
@@ -654,20 +817,12 @@ func _go_setup_keep_mic() -> void:
 
 # --- Checking the setup ----------------------------------------------------------------------
 
-func _python_exe() -> String:
-	if OS.get_name() == "macOS":
-		for candidate: String in ["/Library/Developer/CommandLineTools/usr/bin/python3", "/usr/bin/python3", "/opt/homebrew/bin/python3"]:
-			if FileAccess.file_exists(candidate):
-				return candidate
-	return "python3"
-
-
 func _runner_script_path() -> String:
 	return PlaytestConfig.plugin_dir().path_join("tools/run_session.py")
 
 
 func _refresh_preflight_and_meter() -> void:
-	if _runner_pid > 0:
+	if _runner_pid > 0 or _install_pid > 0:
 		return
 	_stop_helpers()
 	_last_check_ms = Time.get_ticks_msec()
@@ -678,11 +833,17 @@ func _refresh_preflight_and_meter() -> void:
 	_update_controller_check()
 	_update_game_audio_check()
 
+	_have = SetupGuide.on_this_computer()
+	if _python.is_empty():
+		_python = SetupGuide.find_python()
+	if _python.is_empty():
+		_apply_preflight_result({})
+		return
 	# The helper runs on its own, so opening the window never freezes the editor.
 	_preflight_json_path = PlaytestConfig.cache_dir().path_join("preflight_%d.json" % OS.get_process_id())
 	DirAccess.remove_absolute(_preflight_json_path)
 	var args := [
-		_runner_script_path(),
+		"-X", "utf8", _runner_script_path(),
 		"--preflight",
 		"--project-root", ProjectSettings.globalize_path("res://"),
 		"--output-dir", _out_root(),
@@ -691,7 +852,7 @@ func _refresh_preflight_and_meter() -> void:
 	var wm := str(_cfg.get("whisper_model", ""))
 	if not wm.is_empty():
 		args.append_array(["--whisper-model", _absolute(wm)])
-	_preflight_pid = OS.create_process(_python_exe(), args)
+	_preflight_pid = OS.create_process(_python, args)
 	_mic = "scanning"
 	if _preflight_pid <= 0:
 		_apply_preflight_result({})
@@ -706,29 +867,30 @@ func _poll_preflight() -> void:
 
 
 func _has_transcriber() -> bool:
-	var tool := str(_preflight.get("whisperCli", ""))
-	return not tool.is_empty() and (tool.get_file().begins_with("mlx") or not str(_preflight.get("whisperModel", "")).is_empty())
+	return not str(_preflight.get("transcriber", "")).is_empty()
 
 
 func _apply_preflight_result(data: Dictionary) -> void:
 	_preflight = data
 	_mac_mic_bin = str(data.get("macMicBin", ""))
+	if _python.is_empty():
+		_preflight["ffmpeg"] = SetupGuide.has_ffmpeg()
+	if not _missing().is_empty() and _stage in [Stage.SETUP, Stage.GUARD]:
+		_stage = Stage.GUIDE
 
-	if bool(data.get("ffmpeg", false)) and bool(data.get("ffprobe", false)):
+	if _has("ffmpeg"):
 		_set_check("encoding", "done", "Video", "ffmpeg is ready to make the video.")
 	else:
-		_set_check("encoding", "warn", "Video needs ffmpeg", "A free tool that makes the video. Recording can't start without it.", _ffmpeg_command())
-
-	var brew_whisper := "brew install whisper-cpp" if OS.get_name() == "macOS" else ""
-	if _has_transcriber():
+		_set_check("encoding", "warn", "Set up video", "A free tool called ffmpeg makes the video. Recording can't start without it.")
+	if _has("speech"):
 		_set_check("whisper", "done", "Transcript", "What you say is written into the report. It all happens on this computer.")
-	elif str(data.get("whisperCli", "")).is_empty():
-		_set_check("whisper", "idle", "No transcript", "Optional. With whisper-cpp installed, what you say is written into the report. It all happens on this computer.", brew_whisper)
 	else:
-		_set_check("whisper", "idle", "No transcript", "Optional. whisper-cpp is installed but needs a speech model. Save a ggml-*.bin file in ~/.cache/godot-playtest/models.")
+		_set_check("whisper", "idle", "Set up transcripts", "Optional. Writes what you say into the report.")
 
 	var free_gb := float(data.get("diskFreeGb", -1.0))
-	if free_gb < 0.0:
+	if _python.is_empty():
+		_set_check("disk", "idle", "Disk", "Checked once setup is done.")
+	elif free_gb < 0.0:
 		_set_check("disk", "warn", "Disk unknown", "Free space couldn't be read. Recording needs at least %d GB." % int(MIN_FREE_GB))
 	elif free_gb < 5.0:
 		_set_check("disk", "warn", "%.1f GB left" % free_gb, "Recording needs at least %d GB free." % int(MIN_FREE_GB))
@@ -929,7 +1091,7 @@ func _on_test_mic_pressed() -> void:
 	for old: String in [_test_folder + ".wav", _test_folder + ".json", _test_folder.path_join("voice-start"), _test_folder.path_join("mic-live.json")]:
 		DirAccess.remove_absolute(old)
 	var args := [
-		_runner_script_path(), "--mic-test",
+		"-X", "utf8", _runner_script_path(), "--mic-test",
 		"--mac-mic-bin", _mac_mic_bin,
 		"--out-wav", _test_folder + ".wav",
 		"--out-json", _test_folder + ".json",
@@ -939,7 +1101,7 @@ func _on_test_mic_pressed() -> void:
 	var uid := _selected_device_uid()
 	if not uid.is_empty():
 		args.append_array(["--device", uid])
-	_test_pid = OS.create_process(_python_exe(), args)
+	_test_pid = OS.create_process(_python, args)
 	_wave.live = false
 	_wave.clear()
 	_count_started_ms = Time.get_ticks_msec()
@@ -1105,7 +1267,7 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 	_touch(out_root.path_join(".gdignore"))
 
 	var args := [
-		_runner_script_path(),
+		"-X", "utf8", _runner_script_path(),
 		"--project-root", ProjectSettings.globalize_path("res://"),
 		"--output-dir", out_root,
 		"--session", session,
@@ -1119,6 +1281,7 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 		"--quick-seconds", str(int(_cfg.get("quick_seconds", 45))),
 		"--max-seconds", str(int(_cfg.get("max_seconds", 3600))),
 		"--game-events-subdir", str(_cfg.get("game_events_subdir", "playtests")),
+		"--language", str(_cfg.get("language", "auto")),
 	]
 	var main_scene := str(_cfg.get("main_scene", ""))
 	if not main_scene.is_empty():
@@ -1133,7 +1296,7 @@ func _start_recording(mode: String, with_mic: bool) -> void:
 	if not pre_check.is_empty():
 		args.append_array(["--pre-check-script", _absolute(pre_check)])
 
-	_runner_pid = OS.create_process(_python_exe(), args)
+	_runner_pid = OS.create_process(_python, args)
 	if _runner_pid <= 0:
 		_fail("The recorder couldn't start. It needs Python 3.")
 		return
@@ -1229,6 +1392,7 @@ func _process(_delta: float) -> void:
 	if now - _last_session_poll >= POLL_SESSION_MS:
 		_last_session_poll = now
 		_poll_session()
+		_poll_install()
 	if now - _last_pad_poll >= POLL_PAD_MS:
 		_last_pad_poll = now
 		_update_controller_check()

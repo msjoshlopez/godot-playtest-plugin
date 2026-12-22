@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Install speech to text for Godot Playtest Studio. The same steps work on Windows, macOS and Linux.
+
+Puts faster-whisper and one speech model in the plugin's own folder, away from the rest of the system.
+Delete that folder to remove it. Writes progress to --status as {"text", "log"}.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import transcribe  # noqa: E402
+
+MODEL = "small"  # Understands about 100 languages.
+MODEL_MB = 484
+ROOM_GB = 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--status", required=True)
+    args = parser.parse_args()
+    status_path = Path(args.status)
+    home = transcribe.speech_dir()
+    model = home / "model"
+
+    def say(text):
+        tmp = status_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"text": text, "log": str(home / "install.log")}), encoding="utf-8")
+        tmp.replace(status_path)
+
+    def fail(text):
+        say(text)
+        return 1
+
+    say("Getting ready.")
+    home.mkdir(parents=True, exist_ok=True)
+    log = home / "install.log"
+    log.write_text("", encoding="utf-8")
+    if shutil.disk_usage(home).free < ROOM_GB * 1024 ** 3:
+        return fail(f"Free up {ROOM_GB} GB of disk space, then try again.")
+
+    def run(cmd):
+        with log.open("a", encoding="utf-8") as out:
+            return subprocess.run([str(c) for c in cmd], stdout=out, stderr=out, env=transcribe.speech_env()).returncode == 0
+
+    (home / "ready").unlink(missing_ok=True)
+    python = transcribe.speech_python()
+    if not (python.is_file() and run([python, "-m", "pip", "--version"])):
+        shutil.rmtree(home / "python", ignore_errors=True)
+        if not run([sys.executable, "-m", "venv", home / "python"]):
+            return fail("Python can't make a folder for it. On Ubuntu or Debian, install python3-venv first.")
+    say("Downloading the speech tool.")
+    run([python, "-m", "pip", "install", "--upgrade", "pip"])
+    if not run([python, "-m", "pip", "install", "--only-binary=:all:", "faster-whisper>=1.1,<2"]):
+        return fail("The speech tool didn't download. Check your internet connection.")
+
+    getting = True
+
+    def watch():
+        while getting:
+            size = sum(p.stat().st_size for p in model.rglob("*") if p.is_file()) if model.is_dir() else 0
+            say(f"Downloading the speech model, {min(MODEL_MB, size // 10 ** 6)} of {MODEL_MB} MB.")
+            time.sleep(0.5)
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    code = "import sys; from faster_whisper import download_model; download_model(sys.argv[1], output_dir=sys.argv[2])"
+    got = run([python, "-c", code, MODEL, model])
+    getting = False
+    watcher.join()
+    if not got:
+        return fail("The speech model didn't download. Check your internet connection.")
+
+    say("Checking that it works.")
+    code = ("import sys, numpy; from faster_whisper import WhisperModel; "
+            "list(WhisperModel(sys.argv[1], device='cpu', compute_type='int8').transcribe(numpy.zeros(16000, 'float32'))[0])")
+    if not run([python, "-c", code, model]):
+        return fail("It installed but didn't start.")
+    (home / "ready").write_text(MODEL + "\n", encoding="utf-8")
+    say("Ready.")
+    return 0
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("PYTHONUTF8", "1")
+    sys.exit(main())

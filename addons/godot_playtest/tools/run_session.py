@@ -34,7 +34,10 @@ import transcribe as _transcribe  # noqa: E402
 
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
-if not IS_WIN:
+# Where installers put things. Looking there means a fresh install works without restarting Godot.
+if IS_WIN:
+    os.environ["PATH"] += os.pathsep + str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WinGet/Links")
+else:
     os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 FF = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
@@ -112,8 +115,8 @@ def run_preflight(args):
 
     ff = bool(_transcribe.find_tool("ffmpeg"))
     fp = bool(_transcribe.find_tool("ffprobe"))
-    w_cli = _transcribe.find_tool("whisper-cli") or _transcribe.find_tool("mlx_whisper") or ""
-    w_model = _transcribe.find_model(args.whisper_model or None, args.project_root)
+    # Some builds leave out the H.264 encoder, which would only show up after a whole recording.
+    makes_video = ff and "libx264" in sp.run(FF[:1] + ["-hide_banner", "-encoders"], capture_output=True, text=True).stdout
 
     mac_bin = ensure_mac_mic_bin() if IS_MAC else ""
     mic_report = {}
@@ -128,10 +131,8 @@ def run_preflight(args):
     payload = {
         "platform": platform.system(),
         "macMicBin": mac_bin,
-        "ffmpeg": ff,
-        "ffprobe": fp,
-        "whisperCli": w_cli,
-        "whisperModel": str(w_model) if w_model else "",
+        "ffmpeg": ff and fp and makes_video,
+        "transcriber": _transcribe.find_engine(args.whisper_model or None, args.project_root),
         "diskFreeGb": free_gb,
         "mic": mic_report,
     }
@@ -555,10 +556,8 @@ def finish(out, game_events, args, meta, log):
     issues = recording_issues(meta)
 
     steps = []
-    has_whisper = bool(_transcribe.find_tool("whisper-cli") or _transcribe.find_tool("mlx_whisper"))
-    has_model = bool(_transcribe.find_model(args.whisper_model or None, args.project_root)) if _transcribe.find_tool("whisper-cli") else bool(_transcribe.find_tool("mlx_whisper"))
-    if meta["mic"] and meta["micDb"] is not None and meta["micDb"] >= -48 and has_whisper and has_model:
-        t_args = [out / "mic.wav", "--project-root", args.project_root]
+    if meta["mic"] and meta["micDb"] is not None and meta["micDb"] >= -48 and _transcribe.find_engine(args.whisper_model or None, args.project_root):
+        t_args = [out / "mic.wav", "--project-root", args.project_root, "--language", args.language]
         if args.whisper_model:
             t_args += ["--model", args.whisper_model]
         steps.append(["transcribe.py", *t_args])
@@ -609,7 +608,7 @@ def run_recording(args):
                 except BlockingIOError:
                     raise RuntimeError("A playtest is already running. Finish that one first.")
             if not _transcribe.find_tool("ffmpeg") or not _transcribe.find_tool("ffprobe"):
-                raise RuntimeError("Install ffmpeg and ffprobe before recording (e.g., brew install ffmpeg).")
+                raise RuntimeError("Recording needs ffmpeg. Open Playtest and follow the setup steps.")
             if not run_pre_check(args.pre_check_script, out, "before"):
                 raise RuntimeError("Pre-check script reported an already running game build. Close it first.")
             if shutil.disk_usage(out).free < 3 * 1024 ** 3:
@@ -645,6 +644,7 @@ def build_parser():
     p.add_argument("--quick-seconds", type=int, default=45)
     p.add_argument("--max-seconds", type=int, default=3600)
     p.add_argument("--whisper-model", default="")
+    p.add_argument("--language", default="auto")
     p.add_argument("--pre-check-script", default="")
     p.add_argument("--game-events-subdir", default="playtests")
     # --mic-test options

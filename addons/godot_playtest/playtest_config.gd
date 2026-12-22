@@ -20,6 +20,7 @@ static func load_project_config() -> Dictionary:
 		"quick_seconds": 45,
 		"max_seconds": 3600,
 		"whisper_model": "",
+		"language": "auto",
 		"pre_check_script": "",
 		"game_events_subdir": "playtests",
 		"controls_hint": "Talk and play as usual. Press F8 or L3 to mark a moment. Press F9 or close the window to finish.",
@@ -31,7 +32,7 @@ static func load_project_config() -> Dictionary:
 		return out
 	if cfg.has_section("playtest"):
 		for key: String in [
-			"project_name", "main_scene", "output_dir", "whisper_model",
+			"project_name", "main_scene", "output_dir", "whisper_model", "language",
 			"pre_check_script", "game_events_subdir", "controls_hint"
 		]:
 			if cfg.has_section_key("playtest", key):

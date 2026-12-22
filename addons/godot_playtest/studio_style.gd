@@ -14,6 +14,7 @@ const ICONS := {
 	"report": '<path d="M6 3.5h8l4 4v13H6zM9.5 12h5M9.5 16h5"/>',
 	"folder": '<path d="M3.5 6.5v12h17v-10h-8.5l-2-2.5h-6.5z"/>',
 	"refresh": '<path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5M19.5 3.5v4.5h-4.5"/>',
+	"ask": '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1-5.1-1.9 5.1-1.9zM18.5 16v4.5M16.25 18.25h4.5"/>',
 	"copy": '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-4h-11v11h4"/>',
 	"listen": '<path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>',
 	"settings": '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
@@ -201,6 +202,18 @@ func button(text: String, kind: String, icon_id: String = "", tip: String = "") 
 	if not icon_id.is_empty():
 		b.glyph = icon(icon_id)
 	name_for_reader(b, text if not text.is_empty() else tip)
+	return b
+
+
+## Copies a message about one playtest, for whatever AI someone uses.
+func ask_ai_button(get_prompt: Callable) -> StudioButton:
+	var b := button("Copy prompt for AI", "SmallButton", "ask", "Paste it into any AI. It says where this playtest is, how to read it and what to look for.")
+	b.pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(get_prompt.call())
+		b.words = "Copied. Paste it into your AI"
+		await b.get_tree().create_timer(3.0).timeout
+		if is_instance_valid(b):
+			b.words = "Copy prompt for AI")
 	return b
 
 
