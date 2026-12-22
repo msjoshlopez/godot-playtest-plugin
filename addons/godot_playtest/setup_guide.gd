@@ -22,7 +22,7 @@ static func pieces(os: String) -> Array:
 	return [
 		base,
 		["ffmpeg", "ffmpeg", "Turns the recording into a video.", true],
-		["speech", "Speech to text", "Writes what you say into the report. Free, stays on this computer, about 800 MB.", false],
+		["speech", "Speech to text", "Writes what you say into the report. Free, stays on this computer, about 700 MB.", false],
 	]
 
 

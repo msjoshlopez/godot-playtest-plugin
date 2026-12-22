@@ -228,12 +228,17 @@ def with_mlx(mlx, wav, language, tmp):
 
 
 SPEECH_CODE = """
-import json, sys
+import json, sys, wave
+import numpy
 from faster_whisper import WhisperModel
 wav, model, language, threads = sys.argv[1:]
+# Its own file reader breaks with some versions of PyAV, so read the sound here.
+with wave.open(wav) as w:
+    sound = numpy.frombuffer(w.readframes(w.getnframes()), "int16").astype("float32") / 32768
 whisper = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=int(threads))
-lines, _ = whisper.transcribe(wav, language=None if language == "auto" else language, vad_filter=True, condition_on_previous_text=False)
-print(json.dumps([{"start": s.start, "end": s.end, "text": s.text.strip()} for s in lines]))
+lines, _ = whisper.transcribe(sound, language=None if language == "auto" else language, vad_filter=True, word_timestamps=True, condition_on_previous_text=False)
+# The words know when they were said. A whole line can start early, across a pause.
+print(json.dumps([{"start": s.words[0].start if s.words else s.start, "end": s.words[-1].end if s.words else s.end, "text": s.text.strip()} for s in lines]))
 """
 
 

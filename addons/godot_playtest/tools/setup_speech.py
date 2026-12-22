@@ -10,8 +10,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,6 +30,7 @@ def main():
     parser.add_argument("--status", required=True)
     args = parser.parse_args()
     status_path = Path(args.status)
+    status_path.parent.mkdir(parents=True, exist_ok=True)
     home = transcribe.speech_dir()
     model = home / "model"
 
@@ -82,7 +85,20 @@ def main():
     say("Checking that it works.")
     code = ("import sys, numpy; from faster_whisper import WhisperModel; "
             "list(WhisperModel(sys.argv[1], device='cpu', compute_type='int8').transcribe(numpy.zeros(16000, 'float32'))[0])")
-    if not run([python, "-c", code, model]):
+    works = run([python, "-c", code, model])
+    if works:
+        # Then the way a real recording goes, from a file.
+        with tempfile.TemporaryDirectory(prefix="playtest-speech-") as tmp:
+            quiet = Path(tmp) / "quiet.wav"
+            with wave.open(str(quiet), "wb") as w:
+                w.setparams((1, 2, 16000, 0, "NONE", None))
+                w.writeframes(bytes(32000))
+            try:
+                transcribe.with_speech(quiet, "en", 2)
+            except SystemExit as why:
+                log.open("a", encoding="utf-8").write(f"{why}\n")
+                works = False
+    if not works:
         return fail("It installed but didn't start.")
     (home / "ready").write_text(MODEL + "\n", encoding="utf-8")
     say("Ready.")
