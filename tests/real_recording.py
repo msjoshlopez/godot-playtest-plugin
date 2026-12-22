@@ -24,7 +24,7 @@ func _ready() -> void:
 	beep.format = AudioStreamWAV.FORMAT_8_BITS
 	beep.mix_rate = 8000
 	var data := PackedByteArray()
-	for i in 8000: data.append(60 if (i / 10) % 2 == 0 else 196)
+	for i in 8000: data.append(6 if (i / 10) % 2 == 0 else 250)
 	beep.data = data
 	beep.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	beep.loop_end = 8000

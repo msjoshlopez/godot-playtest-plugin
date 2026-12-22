@@ -132,7 +132,7 @@ def main():
         if first is not None:
             late.append(round(start + first / 16 - said))
     # Starting the player takes a while too, so this is an upper limit on how late the microphone is.
-    check(len(late) == 5 and min(late) > -20 and max(late) < 600 and max(late) - min(late) < 100, f"a sound shows up when it was made (ms after pressing play: {late})")
+    check(len(late) == 5 and min(late) > -20 and max(late) < 350 and max(late) - min(late) < 100, f"a sound shows up when it was made (ms after pressing play: {late})")
 
     wav = tmp / "hear.wav"
     test = subprocess.Popen([sys.executable, "-X", "utf8", str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mic-tool", MIC[-1],

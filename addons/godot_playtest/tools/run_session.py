@@ -192,6 +192,7 @@ def run_mic_test(args):
     if not (work / "voice.wav").is_file():
         return fail((err or "Mic test failed.").strip()[-300:])
 
+    heard_from = voice_start(work)
     with wave.open(str(work / "voice.wav"), "rb") as src:
         rate = src.getframerate()
         src.setpos(min(src.getnframes(), max(0, keep_from - heard_from) * rate // 1000))
@@ -232,20 +233,26 @@ def stop_mic(mic):
             mic.wait()
 
 
+def voice_start(folder):
+    """When the first bit of sound was spoken, in ms. The microphone may correct this in its first seconds."""
+    try:
+        return int((folder / "voice-start").read_text(encoding="utf-8").strip() or 0)
+    except OSError:
+        return 0
+
+
 def start_mic(out, device_uid, log):
     cmd = mic_command(mic_tool(log), "record", "--dir", out, "--owner", os.getpid())
     if device_uid:
         cmd += ["--device", device_uid]
     proc = sp.Popen(cmd, stdout=log, stderr=log)
-    ready = out / "voice-start"
     deadline = time.monotonic() + 45
     try:
         while proc.poll() is None:
             if (out / "stop").exists():
                 raise RuntimeError("Recording cancelled.")
-            text = ready.read_text(encoding="utf-8").strip() if ready.is_file() else ""
-            if text:
-                return proc, int(text)
+            if voice_start(out):
+                return proc
             if time.monotonic() >= deadline:
                 raise RuntimeError("Microphone did not start. Check microphone access or turn it off.")
             time.sleep(0.025)
@@ -261,7 +268,6 @@ def start_mic(out, device_uid, log):
 
 def capture(out, args, log):
     mic = None
-    mic_start = None
     voice = args.mic == "on"
     quick = args.mode == "quick"
     limit_s = args.quick_seconds if quick else args.max_seconds
@@ -269,7 +275,7 @@ def capture(out, args, log):
     try:
         if voice:
             status(out, "Opening microphone. Allow OS permission if prompted...", phase="microphone")
-            mic, mic_start = start_mic(out, args.mic_device, log)
+            mic = start_mic(out, args.mic_device, log)
         if stop.exists():
             raise RuntimeError("Recording cancelled.")
 
@@ -326,7 +332,7 @@ def capture(out, args, log):
             "gameLaunchUnixMs": start,
             "gameEndUnixMs": now_ms(),
             "gameExit": code,
-            "micStartUnixMs": mic_start,
+            "micStartUnixMs": voice_start(out) if mic else None,
             "micEndedEarly": bool(mic and mic.poll() is not None),
             "micDeviceUid": args.mic_device or "",
             "micDeviceName": mic_dev_name,

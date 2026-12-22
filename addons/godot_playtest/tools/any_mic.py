@@ -28,7 +28,8 @@ IS_WIN = platform.system() == "Windows"
 RATE = 16000
 HEARD_DB = -45.0
 SILENT_DB = -80.0
-SETTLE_S = 0.3
+SETTLE_S = 0.3  # How much sound to wait for before saying when it began,
+TRIM_S = 10     # and how long to keep correcting that.
 # Keeps the sound in step with the clock when a device skips or drifts.
 CLOCK = f"asetpts=PTS-STARTPTS,aresample={RATE}:async=1:min_hard_comp=0.005:first_pts=0"
 SOURCE = re.compile(r"^([* ]) (\S+) \[(.*)\] \((.*)\)\s*$")
@@ -166,7 +167,7 @@ class Mic:
 
     def read(self):
         odd = b""
-        start = None
+        start = float("inf")
         while data := self.proc.stdout.read1(65536):
             data = odd + data
             odd = data[len(data) & ~1:]
@@ -176,10 +177,11 @@ class Mic:
                 continue
             self.samples += len(sound)
             # Each piece arrives a little late. The least late one says best when the first sample was.
-            this = now_ms() - self.samples * 1000 / RATE
-            start = this if start is None else min(start, this)
-            if self.first_ms is None and self.samples >= RATE * SETTLE_S:
-                self.first_ms = max(round(start), self.opened_ms)
+            # Linux can hold back the first second, so this keeps improving for a while.
+            if self.samples <= RATE * TRIM_S:
+                start = min(start, now_ms() - self.samples * 1000 / RATE)
+                if self.samples >= RATE * SETTLE_S:
+                    self.first_ms = max(round(start), self.opened_ms)
             if self.wav:
                 self.wav.writeframesraw(data)
             self.peak = level(max(max(sound), -min(sound)))
@@ -280,14 +282,15 @@ def record(args):
     folder = Path(args.dir)
     pending = folder / "pending"
     last = 0.0
+    said = None
 
     def tick(mic, _state, _device):
-        nonlocal last
+        nonlocal last, said
         if mic is None or mic.first_ms is None:
             return
-        ready = folder / "voice-start"
-        if not ready.exists():
-            ready.write_text(str(mic.first_ms), encoding="utf-8")
+        if said != mic.first_ms:
+            said = mic.first_ms
+            write_json(folder / "voice-start", said)
         if time.monotonic() - last >= args.live_every:
             last = time.monotonic()
             write_json(folder / "mic-live.json", mic.report("recording"))
