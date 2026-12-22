@@ -26,6 +26,11 @@ HERE = Path(__file__).resolve().parent
 MODEL_NAME = "ggml-large-v3-turbo.bin"
 MEDIA = (".mov", ".mp4", ".m4a", ".wav", ".aiff", ".aif", ".mp3", ".caf")
 FRAME_S = 0.05
+# Where installers put things. Looking there means a fresh install works without restarting Godot.
+if platform.system() == "Windows":
+    os.environ["PATH"] += os.pathsep + str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WinGet/Links")
+else:
+    os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 
 def find_tool(name):
@@ -122,6 +127,8 @@ def to_wav(source, wav):
         if r.returncode == 0:
             return
         sys.exit("transcribe: ffmpeg could not read the audio: " + r.stderr.strip()[-400:])
+    if platform.system() != "Darwin":
+        sys.exit("transcribe: this needs ffmpeg. Open Playtest in Godot and follow the setup steps.")
     source_audio = source
     if source.suffix.lower() in (".mov", ".mp4"):
         source_audio = wav.with_suffix(".m4a")

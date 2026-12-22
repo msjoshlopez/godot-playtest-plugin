@@ -39,7 +39,7 @@ What it sets up for you:
 
 Linux installs know `apt`, `dnf`, `pacman` and `zypper`, and ask for your password in a normal window. Fedora needs RPM Fusion turned on first, and the window links to it. If an install fails, you can copy the command and run it yourself. If you already have `whisper-cli` with a `ggml-*.bin` model, or `mlx_whisper`, it uses that for transcripts.
 
-**Tested so far on macOS only.** The Windows and Linux steps haven't been run on a real computer yet. The live mic check on those two needs **Audio > Driver > Enable Input** in Project Settings, and **Hear yourself** is macOS only for now.
+**What's been tested.** Every change is tried on clean Windows and Ubuntu computers on GitHub: the installs, a real recording and a transcript. macOS is used daily. Not tried yet: a real microphone on Windows, and Fedora, Arch and openSUSE. The live mic check on Windows and Linux needs **Audio > Driver > Enable Input** in Project Settings, and **Hear yourself** is macOS only for now.
 
 ## Optional `res://playtest.cfg`
 

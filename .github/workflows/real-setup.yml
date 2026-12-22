@@ -22,7 +22,15 @@ jobs:
           'config_version=5' | Set-Content project.godot
       - name: Is winget here
         run: winget --version
+      - name: Press the buttons in the real window
+        run: |
+          python -X utf8 tests/real_window.py $env:GODOT_BIN pictures --really-install
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-windows, path: pictures }
       - name: Run the setup steps
+        if: always()
         run: |
           & $env:GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
           exit $LASTEXITCODE
@@ -57,6 +65,12 @@ jobs:
           sudo apt-get install -y -qq xvfb libgl1-mesa-dri pulseaudio espeak-ng >/dev/null
       - name: Run the setup steps
         run: $GODOT_BIN --headless --path . -s tests/real_setup.gd -- --really-install
+      - name: Open the real window
+        if: always()
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" python3 tests/real_window.py $GODOT_BIN pictures --really-install
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-linux, path: pictures }
       - name: Record a tiny game while talking
         if: always()
         run: |

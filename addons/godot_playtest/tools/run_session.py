@@ -34,11 +34,6 @@ import transcribe as _transcribe  # noqa: E402
 
 IS_MAC = platform.system() == "Darwin"
 IS_WIN = platform.system() == "Windows"
-# Where installers put things. Looking there means a fresh install works without restarting Godot.
-if IS_WIN:
-    os.environ["PATH"] += os.pathsep + str(Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/WinGet/Links")
-else:
-    os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 FF = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
 MIC_RATE = 16000

@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Opens the real Playtest window in the Godot editor and presses its Install buttons. It installs software.
+
+Usage: python3 real_window.py <godot> <folder for the pictures> --really-install
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    if "--really-install" not in sys.argv:
+        sys.exit("This installs software. Add --really-install to go ahead.")
+    out = Path(sys.argv[2]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    proj = Path(tempfile.mkdtemp(prefix="playtest window ")) / "Game"
+    shutil.copytree(ROOT / "addons/godot_playtest", proj / "addons/godot_playtest")
+    (proj / "addons/window_check").mkdir()
+    shutil.copy(ROOT / "tests/window_check.gd", proj / "addons/window_check/plugin.gd")
+    (proj / "addons/window_check/plugin.cfg").write_text('[plugin]\nname="Window check"\ndescription=""\nauthor=""\nversion="1"\nscript="plugin.gd"\n', encoding="utf-8")
+    (proj / "main.tscn").write_text('[gd_scene format=3]\n[node name="Main" type="Node2D"]\n', encoding="utf-8")
+    (proj / "project.godot").write_text(
+        'config_version=5\n[application]\nconfig/name="Tiny"\nrun/main_scene="res://main.tscn"\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n'
+        '[editor_plugins]\nenabled=PackedStringArray("res://addons/godot_playtest/plugin.cfg", "res://addons/window_check/plugin.cfg")\n', encoding="utf-8")
+    log = out / "editor.log"
+    with log.open("w", encoding="utf-8") as stream:
+        editor = subprocess.Popen([sys.argv[1], "--editor", "--rendering-method", "gl_compatibility", "--path", str(proj)],
+                                  env={**os.environ, "WINDOW_CHECK_OUT": str(out)}, stdout=stream, stderr=stream)
+        try:
+            editor.wait(float(os.environ.get("WINDOW_CHECK_SECONDS", 1000)))
+        except subprocess.TimeoutExpired:
+            editor.kill()
+            print("FAIL: it never finished")
+    said = log.read_text(encoding="utf-8", errors="replace")
+    print(said[-6000:])
+    return 0 if "Real window: 0 problem(s)" in said else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
