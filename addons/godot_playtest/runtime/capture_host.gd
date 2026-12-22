@@ -11,6 +11,7 @@ extends Node
 
 const RESERVE_BYTES := 2 * 1024 * 1024 * 1024
 const SPIKE_GAP_MS := 50.0
+const QUIET_MS := 100  # No sound data for this long means Godot has put the quiet bus to sleep
 const MARK_BUTTONS := [JOY_BUTTON_LEFT_STICK, JOY_BUTTON_MISC1]
 
 var _folder: String = ""
@@ -27,6 +28,8 @@ var _video: FileAccess = null
 var _audio: FileAccess = null
 var _mix := AudioEffectCapture.new()
 var _mix_added: bool = false
+var _sound_frames: int = 0
+var _last_sound_ms: int = 0
 var _connected: bool = false
 
 var _start_ms: int = -1
@@ -234,6 +237,7 @@ func _on_frame_post_draw() -> void:
 		_mix.buffer_length = 3.0
 		AudioServer.add_bus_effect(0, _mix)
 		_mix_added = true
+		_last_sound_ms = now
 	var target := mini(floori((now - _start_ms) * _fps / 1000.0), _limit_s * _fps - 1)
 	if _encoder >= 0:
 		if not WorkerThreadPool.is_task_completed(_encoder):
@@ -457,11 +461,24 @@ func _stop(reason: String) -> void:
 
 
 func _drain() -> void:
-	if not _mix_added or _audio == null:
+	if _start_ms < 0 or _audio == null:
 		return
+	var now := Time.get_ticks_msec()
 	var frames := _mix.get_frames_available()
+	# Godot 4.8 stops feeding capture effects once the bus has been quiet for a few seconds. Write that
+	# silence ourselves, or every later sound lands too early against the video.
+	if now - _last_sound_ms >= QUIET_MS:
+		var rate := AudioServer.get_mix_rate()
+		var behind := int((now - _start_ms) * rate / 1000.0) - _sound_frames - frames
+		if behind > (0 if frames == 0 else int(rate * QUIET_MS / 1000.0)):
+			var silence := PackedByteArray()
+			silence.resize(behind * 8)
+			_audio.store_buffer(silence)
+			_sound_frames += behind
 	if frames > 0:
 		_audio.store_buffer(_mix.get_buffer(frames).to_byte_array())
+		_sound_frames += frames
+		_last_sound_ms = now
 
 
 func _exit_tree() -> void:

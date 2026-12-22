@@ -275,7 +275,7 @@ def capture(out, args, log):
     stop = out / "stop"
     try:
         if voice:
-            status(out, "Opening microphone. Allow OS permission if prompted...")
+            status(out, "Opening microphone. Allow OS permission if prompted...", phase="microphone")
             if IS_MAC:
                 mic, mic_start = start_mac_mic(out, args.mic_device, log)
                 if mic is not None:
@@ -287,7 +287,7 @@ def capture(out, args, log):
         if stop.exists():
             raise RuntimeError("Recording cancelled.")
 
-        status(out, "Recording live. Press F8 or L3 to mark a moment. Press F9 or close the game to finish.")
+        status(out, "Recording live. Press F8 or L3 to mark a moment. Press F9 or close the game to finish.", phase="recording")
         cmd = [
             args.godot,
             "--path", args.project_root,
@@ -472,7 +472,7 @@ def recording_issues(meta):
 
 
 def finish(out, game_events, args, meta, log):
-    status(out, "Recording stopped. Encoding video, audio, and events...")
+    status(out, "Recording stopped. Encoding video, audio, and events...", phase="encoding")
     if game_events.is_file():
         shutil.copyfile(game_events, out / "events.jsonl")
     elif (out / "generic_events.jsonl").is_file():
@@ -501,7 +501,6 @@ def finish(out, game_events, args, meta, log):
     meta.update(actions=actions, markers=marks)
     write_json(out / "recording.json", meta)
     issues = recording_issues(meta)
-    status(out, "Building local transcript, highlight clips, and report...", movie=True, **meta)
 
     steps = []
     has_whisper = bool(_transcribe.find_tool("whisper-cli") or _transcribe.find_tool("mlx_whisper"))
@@ -517,7 +516,12 @@ def finish(out, game_events, args, meta, log):
             ["cut_clips.py", out],
         ])
 
+    phase = None
     for script, *s_args in steps:
+        step_phase = "transcript" if script == "transcribe.py" else "highlights"
+        if step_phase != phase:
+            phase = step_phase
+            status(out, "Building local transcript, highlight clips, and report...", phase=phase, movie=True, **meta)
         if sp.run([sys.executable, str(HERE / script), *[str(a) for a in s_args]], stdout=log, stderr=log).returncode:
             issues.append("see review.log for " + script)
 

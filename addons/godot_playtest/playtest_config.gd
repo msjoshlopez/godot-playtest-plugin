@@ -1,7 +1,7 @@
 @tool
 extends RefCounted
 ## Configuration and local user preferences loader for Godot Playtest Studio.
-## Zero-config by default; reads optional res://playtest.cfg for per-game hooks and quick-start scenes.
+## Zero-config by default; reads optional res://playtest.cfg for per-game settings and hooks.
 
 const PROJECT_CONFIG_PATH := "res://playtest.cfg"
 const PREFS_FILENAME := "godot_playtest_prefs.cfg"
@@ -23,8 +23,6 @@ static func load_project_config() -> Dictionary:
 		"pre_check_script": "",
 		"game_events_subdir": "playtests",
 		"controls_hint": "Talk and play as usual. Press F8 or L3 to mark a moment. Press F9 or close the window to finish.",
-		"quick_starts": [],
-		"quick_start_scene": "",
 	}
 	if not FileAccess.file_exists(PROJECT_CONFIG_PATH):
 		return out
@@ -34,7 +32,7 @@ static func load_project_config() -> Dictionary:
 	if cfg.has_section("playtest"):
 		for key: String in [
 			"project_name", "main_scene", "output_dir", "whisper_model",
-			"pre_check_script", "game_events_subdir", "controls_hint", "quick_start_scene"
+			"pre_check_script", "game_events_subdir", "controls_hint"
 		]:
 			if cfg.has_section_key("playtest", key):
 				var val := str(cfg.get_value("playtest", key, out[key]))
@@ -43,27 +41,6 @@ static func load_project_config() -> Dictionary:
 		for key: String in ["fps", "width", "height", "quick_seconds", "max_seconds"]:
 			if cfg.has_section_key("playtest", key):
 				out[key] = int(cfg.get_value("playtest", key, out[key]))
-	if cfg.has_section("quick_starts"):
-		var starts: Array[Dictionary] = []
-		for key: String in cfg.get_section_keys("quick_starts"):
-			var raw: Variant = cfg.get_value("quick_starts", key)
-			if raw is Dictionary:
-				var entry: Dictionary = (raw as Dictionary).duplicate(true)
-				entry["id"] = str(entry.get("id", key))
-				entry["label"] = str(entry.get("label", key))
-				entry["scene"] = str(entry.get("scene", out.quick_start_scene))
-				entry["tooltip"] = str(entry.get("tooltip", ""))
-				entry["args"] = entry.get("args", [])
-				starts.append(entry)
-			elif raw is String:
-				starts.append({
-					"id": key,
-					"label": key,
-					"scene": str(raw),
-					"tooltip": "",
-					"args": [],
-				})
-		out["quick_starts"] = starts
 	return out
 
 
