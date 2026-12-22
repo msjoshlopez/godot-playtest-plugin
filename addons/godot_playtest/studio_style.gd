@@ -115,6 +115,7 @@ func build_theme() -> Theme:
 	_label(t, "Title", 15, ink, bold)
 	_label(t, "Muted", 13, muted)
 	_label(t, "Clock", 34, ink, digits)
+	_label(t, "Count", 72, ink, digits)
 
 	var on_accent := Color.BLACK if accent.get_luminance() > 0.32 else Color.WHITE
 	_button(t, "RecordButton", RED_FILL, Color.WHITE, 16, bold)

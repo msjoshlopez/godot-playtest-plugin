@@ -8,8 +8,10 @@ Modes:
                   picks highlight moments, cuts clips/stills, and writes report.md.
 """
 import argparse
+import array
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -140,30 +142,80 @@ def run_preflight(args):
 
 
 def run_mic_test(args):
-    mac_bin = args.mac_mic_bin or ensure_mac_mic_bin()
+    """Record a few seconds of voice for Hear yourself, the same way a playtest records it.
+
+    The mic opens right away in a folder named after --out-wav. With --wait-for-go, only sound after
+    the time written in that folder's "go" file is kept, so a countdown and its beep stay out of it.
+    """
     out_json = Path(args.out_json)
-    if not mac_bin or not Path(mac_bin).is_file():
-        write_json(out_json, {"ok": False, "error": "mac_mic helper binary is unavailable."})
+
+    def fail(why):
+        write_json(out_json, {"ok": False, "error": why})
         return 1
-    cmd = [mac_bin, "test", "--out", args.out_wav, "--seconds", str(args.seconds)]
+
+    mac_bin = args.mac_mic_bin or ensure_mac_mic_bin()
+    if not mac_bin or not Path(mac_bin).is_file():
+        return fail("mac_mic helper binary is unavailable.")
+    work = Path(args.out_wav).with_suffix("")
+    work.mkdir(parents=True, exist_ok=True)
+    for old in ("voice-start", "go", "mic-live.json", "voice.wav"):
+        (work / old).unlink(missing_ok=True)
+    pending = work / "pending"
+    pending.touch()
+    cmd = [mac_bin, "record", "--dir", str(work), "--owner", str(os.getpid()), "--live-every", "0.05"]
     if args.device:
         cmd += ["--device", args.device]
+    proc = sp.Popen(cmd, stdout=sp.DEVNULL, stderr=sp.PIPE, text=True)
+
+    def stamp(name, wait_s):
+        """The time in ms that a file holds, once it's there. None if the mic quits or time runs out."""
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                text = (work / name).read_text().strip()
+            except OSError:
+                text = ""
+            if len(text) >= 13:
+                return int(text)
+            time.sleep(0.02)
+        return None
+
     try:
-        r = sp.run(cmd, capture_output=True, text=True, timeout=max(15.0, args.seconds + 15.0))
-    except sp.TimeoutExpired:
-        write_json(out_json, {"ok": False, "error": "Mic test timed out waiting for audio or permission."})
-        return 1
-    parsed = None
-    if r.stdout.strip():
+        heard_from = stamp("voice-start", 15.0)
+        keep_from = stamp("go", 30.0) if args.wait_for_go and heard_from else heard_from
+        if keep_from is None:
+            return fail("The microphone didn't start in time.")
+        until = keep_from + int(args.seconds * 1000)
+        while now_ms() < until + 200 and proc.poll() is None:  # The last bit of sound arrives late.
+            time.sleep(0.02)
+    finally:
+        pending.unlink(missing_ok=True)
         try:
-            parsed = json.loads(r.stdout)
-        except json.JSONDecodeError:
-            parsed = None
-    if isinstance(parsed, dict):
-        write_json(out_json, parsed)
-        return 0 if parsed.get("ok") else 1
-    write_json(out_json, {"ok": False, "error": (r.stderr or r.stdout or "Mic test failed.").strip()[-300:]})
-    return 1
+            err = proc.communicate(timeout=5)[1]
+        except sp.TimeoutExpired:
+            proc.kill()
+            err = proc.communicate()[1]
+    if not (work / "voice.wav").is_file():
+        return fail((err or "Mic test failed.").strip()[-300:])
+
+    with wave.open(str(work / "voice.wav"), "rb") as src:
+        rate = src.getframerate()
+        src.setpos(min(src.getnframes(), max(0, keep_from - heard_from) * rate // 1000))
+        sound = src.readframes(int(args.seconds * rate))
+    if not sound:
+        return fail("The microphone stopped sending sound.")
+    with wave.open(args.out_wav, "wb") as dst:
+        dst.setnchannels(1)
+        dst.setsampwidth(2)
+        dst.setframerate(rate)
+        dst.writeframes(sound)
+    loudest = max(abs(v) for v in array.array("h", sound))
+    write_json(out_json, {
+        "ok": True,
+        "seconds": round(len(sound) / 2 / rate, 2),
+        "peakDb": round(max(-96.0, 20 * math.log10(max(loudest, 1) / 32768)), 1),
+    })
+    return 0
 
 
 def run_pre_check(script_path, out, when):
@@ -599,7 +651,8 @@ def build_parser():
     p.add_argument("--mac-mic-bin", default="")
     p.add_argument("--out-wav", default="")
     p.add_argument("--out-json", default="")
-    p.add_argument("--seconds", type=float, default=2.0)
+    p.add_argument("--seconds", type=float, default=3.0)
+    p.add_argument("--wait-for-go", action="store_true")
     p.add_argument("--device", default="")
     return p
 

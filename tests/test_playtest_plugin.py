@@ -153,6 +153,53 @@ def test_mac_mic():
                 check(int(lsnap.get("lastBufferMs", 0)) > 0, "mic-live.json reports live lastBufferMs")
 
 
+# Stands in for mac_mic record. Each sample holds its own time in 10 ms steps, so a cut shows where it was made.
+FAKE_MIC = """#!{python}
+import struct, sys, time, wave
+from pathlib import Path
+d = Path(sys.argv[sys.argv.index("--dir") + 1])
+start = time.time_ns() // 1_000_000
+(d / "voice-start").write_text(str(start))
+while (d / "pending").exists():
+    time.sleep(0.01)
+w = wave.open(str(d / "voice.wav"), "wb")
+w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+w.writeframes(b"".join(struct.pack("<h", 1000 + i // 160) for i in range((time.time_ns() // 1_000_000 - start) * 16)))
+w.close()
+"""
+
+
+def test_hear_yourself_cut():
+    """Hear yourself opens the mic during the countdown but keeps only what comes after the beep."""
+    if platform.system() == "Windows":
+        print("SKIP: Hear yourself (macOS only)")
+        return
+    with tempfile.TemporaryDirectory(prefix="playtest-hear-") as tmp:
+        fake = Path(tmp) / "mic"
+        fake.write_text(FAKE_MIC.format(python=sys.executable), encoding="utf-8")
+        fake.chmod(0o755)
+        proc = subprocess.Popen([
+            sys.executable, str(TOOLS / "run_session.py"), "--mic-test", "--wait-for-go", "--mac-mic-bin", str(fake),
+            "--out-wav", str(Path(tmp) / "hear.wav"), "--out-json", str(Path(tmp) / "hear.json"), "--seconds", "0.5",
+        ])
+        started = Path(tmp) / "hear" / "voice-start"
+        deadline = time.monotonic() + 5.0
+        while not started.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.6)
+        check(started.is_file() and proc.poll() is None, "Hear yourself waits for the countdown with the mic open")
+        go = time.time_ns() // 1_000_000 + 250
+        (Path(tmp) / "hear" / "go").write_text(str(go))
+        proc.wait(timeout=10)
+        result = json.loads((Path(tmp) / "hear.json").read_text(encoding="utf-8"))
+        with wave.open(str(Path(tmp) / "hear.wav"), "rb") as w:
+            frames = w.getnframes()
+            first = struct.unpack("<h", w.readframes(1))[0]
+        want = go - int(started.read_text())
+        check(result.get("ok") is True and frames == 8000, f"Hear yourself keeps exactly the time asked for ({frames} frames)")
+        check(abs((first - 1000) * 10 - want) <= 10, f"Hear yourself starts after the beep ({(first - 1000) * 10} ms, want {want})")
+
+
 def test_preflight():
     with tempfile.TemporaryDirectory(prefix="playtest-preflight-") as tmp:
         out_json = Path(tmp) / "preflight.json"
@@ -310,6 +357,7 @@ def test_godot_script_compile():
 
 def main():
     test_mac_mic()
+    test_hear_yourself_cut()
     test_preflight()
     test_synthetic_pipeline()
     test_godot_script_compile()

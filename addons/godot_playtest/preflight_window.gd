@@ -26,6 +26,9 @@ const SILENCE_FLOOR_DB := -80.0
 const QUIET_WHILE_RECORDING_S := 6
 const MIN_FREE_GB := 3.0
 const NO_MIC_ID := 9999
+const COUNT_FROM := 3
+const TALK_SECONDS := 3
+const BEEP_CLEAR_MS := 250  # What you hear back starts here, so the beep isn't in it.
 
 const PRIVACY_URL := "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
 const SOUND_URL := "x-apple.systempreferences:com.apple.preference.sound?input"
@@ -46,7 +49,8 @@ const MIC_WORDS := {
 	"silent": ["warn", "No sound from your microphone", "Look for a mute switch on %s, or choose another one.", "sound"],
 	"listening": ["idle", "Say something", "Talk in your normal voice to check %s.", ""],
 	"heard": ["done", "Ready to record", "%s can hear you.", ""],
-	"testing": ["rec", "Talk now", "Recording two seconds, then playing it back.", ""],
+	"counting": ["idle", "Talk after the beep", "Say anything in your normal voice. You'll hear it right back.", ""],
+	"testing": ["rec", "Talk now", "Recording for three seconds.", ""],
 	"playback": ["done", "Playing it back", "If that sounds like you, you're set.", ""],
 	"test_silent": ["warn", "That came back silent", "Look for a mute switch on %s, or choose another one.", "sound"],
 	"test_failed": ["warn", "The test didn't record", "Check again, or choose another microphone.", "again"],
@@ -68,8 +72,8 @@ var _meter_status_path: String = ""
 var _meter_stop_path: String = ""
 var _mac_mic_bin: String = ""
 var _test_pid: int = -1
-var _test_out_path: String = ""
-var _test_json_path: String = ""
+var _test_folder: String = ""
+var _count_started_ms: int = 0
 var _playback_pid: int = -1
 var _runner_pid: int = -1
 
@@ -110,6 +114,8 @@ var _headline: Label
 var _clock: Label
 var _sub: Label
 var _wave: VoiceWave
+var _count: Label
+var _beep: AudioStreamPlayer
 var _steps: VBoxContainer
 var _still: TextureRect
 var _mic_row: HBoxContainer
@@ -296,6 +302,14 @@ func _build_stage() -> Control:
 
 	_wave = VoiceWave.new(_style)
 	col.add_child(_wave)
+	_count = _style.label("", "Count")
+	_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_count.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_count.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(_count)
+	_beep = AudioStreamPlayer.new()
+	_beep.stream = _make_beep()
+	add_child(_beep)
 	_steps = _style.column(12)
 	_steps.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_child(_steps)
@@ -319,7 +333,7 @@ func _build_stage() -> Control:
 	_style.name_for_reader(_device_option, "Microphone")
 	_device_option.item_selected.connect(_on_device_selected)
 	_mic_row.add_child(_device_option)
-	_test_btn = _style.button("Hear yourself", "SmallButton", "listen", "Records two seconds, then plays them back")
+	_test_btn = _style.button("Hear yourself", "SmallButton", "listen")
 	_test_btn.pressed.connect(_on_test_mic_pressed)
 	_mic_row.add_child(_test_btn)
 	_fix_btn = _style.button("", "FixButton")
@@ -419,7 +433,8 @@ func _show_check(key: String) -> void:
 func _render() -> void:
 	var name_of_mic := str(_selected_device().get("name", "your microphone"))
 	var setup := _stage in [Stage.SETUP, Stage.GUARD]
-	_wave.visible = setup or _stage == Stage.RECORDING
+	_count.visible = setup and _mic == "counting"
+	_wave.visible = (setup and not _count.visible) or _stage == Stage.RECORDING
 	_mic_row.visible = setup
 	_steps.visible = _stage == Stage.SAVING
 	_still.visible = _stage == Stage.DONE and _still.texture != null
@@ -465,7 +480,8 @@ func _render_setup(name_of_mic: String) -> void:
 	if not blocked.is_empty():
 		_say("warn", blocked[0], blocked[1])
 		_set_fix(blocked[2])
-	var busy := _mic in ["scanning", "testing"]
+	var testing := _mic in ["counting", "testing"]
+	var busy := testing or _mic == "scanning"
 	# One loud button at a time: while something needs fixing, that's the fix.
 	_set_button(0, "Start playtest", "RecordButton" if _fix_id.is_empty() else "BigButton", "record", _request_start.bind("full"), busy or not blocked.is_empty())
 	_set_button(1, "%d-second check" % int(_cfg.get("quick_seconds", 20)), "BigButton", "", _request_start.bind("quick"), busy or not blocked.is_empty())
@@ -473,7 +489,11 @@ func _render_setup(name_of_mic: String) -> void:
 	_set_button(2)
 	_hint.text = str(_cfg.get("controls_hint", ""))
 	_test_btn.visible = OS.get_name() == "macOS"
-	_test_btn.disabled = busy or _mic in ["off", "none", "helper", "blocked", "asking"] or _devices.is_empty()
+	_test_btn.disabled = _mic in ["scanning", "off", "none", "helper", "blocked", "asking"] or _devices.is_empty()
+	_test_btn.words = "Cancel" if testing else "Hear yourself"
+	_test_btn.glyph = _style.icon("stop" if testing else "listen")
+	_test_btn.tooltip_text = "" if testing else "Counts down from three, records you, then plays it back"
+	_style.name_for_reader(_test_btn, _test_btn.words)
 	_device_option.disabled = busy
 
 
@@ -896,41 +916,83 @@ func _stop_fallback_meter() -> void:
 
 
 func _on_test_mic_pressed() -> void:
-	if OS.get_name() != "macOS" or _mac_mic_bin.is_empty() or _test_pid > 0 or _runner_pid > 0:
+	if _test_pid > 0:
+		_test_pid = _kill(_test_pid)  # Cancel. The mic turns itself off when the test goes away.
+		_start_meter()
+		return
+	if OS.get_name() != "macOS" or _mac_mic_bin.is_empty() or _runner_pid > 0:
 		return
 	_stage = Stage.SETUP
 	_stop_meter()
 	_stop_playback()
-	var cache := PlaytestConfig.cache_dir()
-	_test_out_path = cache.path_join("mic_test_%d.wav" % OS.get_process_id())
-	_test_json_path = cache.path_join("mic_test_%d.json" % OS.get_process_id())
-	DirAccess.remove_absolute(_test_out_path)
-	DirAccess.remove_absolute(_test_json_path)
+	_test_folder = PlaytestConfig.cache_dir().path_join("mic_test_%d" % OS.get_process_id())
+	for old: String in [_test_folder + ".wav", _test_folder + ".json", _test_folder.path_join("voice-start"), _test_folder.path_join("mic-live.json")]:
+		DirAccess.remove_absolute(old)
 	var args := [
 		_runner_script_path(), "--mic-test",
 		"--mac-mic-bin", _mac_mic_bin,
-		"--out-wav", _test_out_path,
-		"--out-json", _test_json_path,
-		"--seconds", "2.0",
+		"--out-wav", _test_folder + ".wav",
+		"--out-json", _test_folder + ".json",
+		"--seconds", str(TALK_SECONDS),
+		"--wait-for-go",
 	]
 	var uid := _selected_device_uid()
 	if not uid.is_empty():
 		args.append_array(["--device", uid])
 	_test_pid = OS.create_process(_python_exe(), args)
 	_wave.live = false
-	_mic = "testing" if _test_pid > 0 else "test_failed"
+	_wave.clear()
+	_count_started_ms = Time.get_ticks_msec()
+	_count.text = str(COUNT_FROM)
+	_mic = "counting" if _test_pid > 0 else "test_failed"
 	_render()
 
 
+## 3, 2, 1, beep. The mic opens during the count, so it's already listening when you start.
+func _update_count() -> void:
+	var left := COUNT_FROM - (Time.get_ticks_msec() - _count_started_ms) / 1000
+	_count.text = str(maxi(1, left))
+	if left > 0 or not FileAccess.file_exists(_test_folder.path_join("voice-start")):
+		return  # A slow mic holds the count at 1. Never say "talk" before it can hear.
+	_beep.play()
+	var go := FileAccess.open(_test_folder.path_join("go"), FileAccess.WRITE)
+	if go:
+		go.store_string(str(int(Time.get_unix_time_from_system() * 1000.0) + BEEP_CLEAR_MS))
+		go.close()
+	_wave.live = true
+	_set_mic("testing")
+
+
+static func _make_beep() -> AudioStreamWAV:
+	var rate := 44100
+	var count := int(rate * 0.14)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i: int in count:
+		var edge := minf(1.0, minf(i, count - i) / (rate * 0.008))  # Soft ends, so it doesn't click.
+		data.encode_s16(i * 2, int(sin(TAU * 880.0 * i / rate) * edge * 0.3 * 32767.0))
+	var beep := AudioStreamWAV.new()
+	beep.format = AudioStreamWAV.FORMAT_16_BITS
+	beep.mix_rate = rate
+	beep.data = data
+	return beep
+
+
 func _poll_mic_test() -> void:
-	if _test_pid > 0 and not OS.is_process_running(_test_pid):
+	if _test_pid > 0 and OS.is_process_running(_test_pid):
+		if _mic == "counting":
+			_update_count()
+		else:
+			_wave.feed(float(SessionStore.read_json(_test_folder.path_join("mic-live.json")).get("peakDb", -96.0)))
+	elif _test_pid > 0:
 		_test_pid = -1
-		var result := SessionStore.read_json(_test_json_path)
+		_wave.live = false
+		var result := SessionStore.read_json(_test_folder + ".json")
 		var outcome := "test_failed"
 		if bool(result.get("ok", false)):
 			outcome = "playback" if float(result.get("peakDb", -96.0)) > VOICE_HEARD_DB else "test_silent"
 		if outcome == "playback":
-			_playback_pid = OS.create_process("/usr/bin/afplay", [_test_out_path])
+			_playback_pid = OS.create_process("/usr/bin/afplay", [_test_folder + ".wav"])
 			_heard_voice = true
 			_set_mic("playback")
 			return

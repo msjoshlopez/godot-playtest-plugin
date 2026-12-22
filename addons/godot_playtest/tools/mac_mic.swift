@@ -2,8 +2,7 @@
 // Subcommands:
 //   mac_mic devices
 //   mac_mic meter --status <path.json> --stop <stop-file> --owner <pid> [--device <uid>]
-//   mac_mic test --out <path.wav> [--device <uid>] [--seconds <float>]
-//   mac_mic record --dir <session-dir> --owner <pid> [--device <uid>]
+//   mac_mic record --dir <session-dir> --owner <pid> [--device <uid>] [--live-every <seconds>]
 
 import AVFoundation
 import AudioToolbox
@@ -46,21 +45,6 @@ struct MeterSnapshot: Codable {
     let lastBufferMs: Int64
     let error: String
     let updatedMs: Int64
-}
-
-struct TestResult: Codable {
-    let ok: Bool
-    let authorization: String
-    let deviceUid: String
-    let deviceName: String
-    let path: String
-    let seconds: Double
-    let peakDb: Double
-    let rmsDb: Double
-    let muted: Bool
-    let volume: Double
-    let clamshellClosed: Bool
-    let error: String
 }
 
 func isClamshellClosed() -> Bool {
@@ -753,74 +737,15 @@ func runSelfTestDownmix() -> Int32 {
     return 0
 }
 
-func runTest(_ args: [String]) -> Int32 {
-    guard let outPath = parseFlag(args, "--out") else {
-        fputs("usage: mac_mic test --out <path.wav> [--device <uid>] [--seconds 2.0]\n", stderr)
-        return 2
-    }
-    let requestedUid = parseFlag(args, "--device")
-    let seconds = max(0.5, min(10.0, Double(parseFlag(args, "--seconds") ?? "2.0") ?? 2.0))
-    let authDeadline = ProcessInfo.processInfo.systemUptime + 12.0
-    let auth = requestMicPermissionIfNeeded(stillWanted: { ProcessInfo.processInfo.systemUptime < authDeadline })
-    guard let (devId, devInfo) = resolveDevice(requestedUid: requestedUid) else {
-        printJson(TestResult(ok: false, authorization: authString(auth), deviceUid: "", deviceName: "", path: outPath, seconds: 0, peakDb: -96, rmsDb: -96, muted: false, volume: 0, clamshellClosed: isClamshellClosed(), error: "No input device found."))
-        return 1
-    }
-    guard auth == .authorized else {
-        printJson(TestResult(ok: false, authorization: authString(auth), deviceUid: devInfo.uid, deviceName: devInfo.name, path: outPath, seconds: 0, peakDb: -96, rmsDb: -96, muted: devInfo.muted, volume: devInfo.volume, clamshellClosed: isClamshellClosed(), error: "Microphone access denied or timed out."))
-        return 3
-    }
-
-    let lock = NSLock()
-    var maxPeak: Double = -96.0
-    var maxRms: Double = -96.0
-    do {
-        let (_, stopFn, boundOk) = try startMonoWavCapture(
-            outWavUrl: URL(fileURLWithPath: outPath),
-            deviceId: devId,
-            onFirstBuffer: { _ in },
-            onLevels: { r, p in
-                lock.lock()
-                if p > maxPeak { maxPeak = p }
-                if r > maxRms { maxRms = r }
-                lock.unlock()
-            }
-        )
-        let activeInfo = (!boundOk ? resolveDevice(requestedUid: nil)?.1 : nil) ?? devInfo
-        let endAt = ProcessInfo.processInfo.systemUptime + seconds
-        while ProcessInfo.processInfo.systemUptime < endAt {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
-        }
-        stopFn()
-        printJson(TestResult(
-            ok: true,
-            authorization: authString(auth),
-            deviceUid: activeInfo.uid,
-            deviceName: activeInfo.name,
-            path: outPath,
-            seconds: seconds,
-            peakDb: maxPeak,
-            rmsDb: maxRms,
-            muted: deviceMuted(devId),
-            volume: (deviceVolume(devId) * 100.0).rounded() / 100.0,
-            clamshellClosed: isClamshellClosed(),
-            error: ""
-        ))
-        return 0
-    } catch {
-        printJson(TestResult(ok: false, authorization: authString(auth), deviceUid: devInfo.uid, deviceName: devInfo.name, path: outPath, seconds: 0, peakDb: -96, rmsDb: -96, muted: deviceMuted(devId), volume: deviceVolume(devId), clamshellClosed: isClamshellClosed(), error: error.localizedDescription))
-        return 4
-    }
-}
-
 func runRecord(_ args: [String]) -> Int32 {
     guard let dirPath = parseFlag(args, "--dir"),
           let ownerStr = parseFlag(args, "--owner"),
           let owner = Int32(ownerStr) else {
-        fputs("usage: mac_mic record --dir <session-dir> --owner <pid> [--device <uid>]\n", stderr)
+        fputs("usage: mac_mic record --dir <session-dir> --owner <pid> [--device <uid>] [--live-every 0.4]\n", stderr)
         return 2
     }
     let requestedUid = parseFlag(args, "--device")
+    let liveEvery = max(0.04, Double(parseFlag(args, "--live-every") ?? "") ?? 0.4)
     let folder = URL(fileURLWithPath: dirPath, isDirectory: true)
     let pending = folder.appendingPathComponent("pending")
     let ready = folder.appendingPathComponent("voice-start")
@@ -879,7 +804,7 @@ func runRecord(_ args: [String]) -> Int32 {
         var lastLiveWrite: Double = 0
         while wanted() {
             let nowUptime = ProcessInfo.processInfo.systemUptime
-            if nowUptime - lastLiveWrite >= 0.4 {
+            if nowUptime - lastLiveWrite >= liveEvery {
                 lastLiveWrite = nowUptime
                 lock.lock()
                 recentWindow.removeAll { nowUptime - $0.0 > 4.0 }
@@ -921,13 +846,12 @@ func runRecord(_ args: [String]) -> Int32 {
 
 let allArgs = Array(CommandLine.arguments.dropFirst())
 guard let cmd = allArgs.first else {
-    fputs("usage: mac_mic devices|meter|test|record ...\n", stderr)
+    fputs("usage: mac_mic devices|meter|record ...\n", stderr)
     exit(2)
 }
 switch cmd {
 case "devices": exit(runDevices())
 case "meter": exit(runMeter(Array(allArgs.dropFirst())))
-case "test": exit(runTest(Array(allArgs.dropFirst())))
 case "record": exit(runRecord(Array(allArgs.dropFirst())))
 case "self-test-downmix": exit(runSelfTestDownmix())
 default:
